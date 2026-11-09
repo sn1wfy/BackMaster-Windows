@@ -5,7 +5,8 @@ namespace BackMaster.Tray;
 
 /// <summary>
 /// Asks for the unlock phrase and has the service check it. The tray never sees the
-/// verifier; a wrong phrase leaves the settings closed and counts toward the lockout.
+/// verifier; a wrong phrase leaves the settings closed and counts toward the lockout. An
+/// accepted phrase returns a short-lived token, which the settings window needs to save.
 /// </summary>
 internal sealed class PhraseDialog : Form
 {
@@ -17,10 +18,18 @@ internal sealed class PhraseDialog : Form
 
     public bool Unlocked { get; private set; }
 
+    /// <summary>The service's token for this unlock; null in first-time setup.</summary>
+    public string? Token { get; private set; }
+
+    /// <summary>True when no phrase exists yet and the settings open only to set the first one.</summary>
+    public bool SetupMode { get; private set; }
+
     /// <param name="allowFirstTimeSetup">
     /// When true, a service reply of <see cref="UnlockResult.NotConfigured"/> opens the
     /// settings instead of dead-ending, so an administrator can set the very first phrase.
-    /// Only the elevated Start-menu path passes this; the student tray never does.
+    /// Only the elevated Start-menu path passes this; the student tray never does. The
+    /// service checks elevation itself before accepting a first-time save, so this flag
+    /// alone opens nothing.
     /// </param>
     public PhraseDialog(PipeClient client, bool allowFirstTimeSetup = false)
     {
@@ -74,6 +83,7 @@ internal sealed class PhraseDialog : Form
         switch (response?.Unlock)
         {
             case UnlockResult.Accepted:
+                Token = response.Token;
                 Unlocked = true;
                 Close();
                 return;
@@ -87,11 +97,16 @@ internal sealed class PhraseDialog : Form
                 if (_allowFirstTimeSetup)
                 {
                     // First run: no phrase exists yet, so let the elevated administrator in to set one.
+                    SetupMode = true;
                     Unlocked = true;
                     Close();
                     return;
                 }
                 _message.Text = "Не е зададена фраза. Администраторът трябва да отвори „BackMaster Settings (Administrator)“ от менюто Старт и да зададе фраза.";
+                break;
+            case UnlockResult.Tampered:
+                _message.Text = "Файлът с фразата липсва или е повреден, въпреки че фраза вече е била зададена. " +
+                    "Настройките остават заключени. Администраторът трябва да нулира фразата със scripts\\Remove-BackMaster.ps1 -ResetPhrase.";
                 break;
             default:
                 _message.Text = "Службата на BackMaster не отговаря. Администраторът може да отвори „BackMaster Settings (Administrator)“ от менюто Старт.";

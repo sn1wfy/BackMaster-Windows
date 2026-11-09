@@ -1,5 +1,6 @@
 using BackMaster.Core.Filtering;
 using BackMaster.Core.Ipc;
+using BackMaster.Core.Policy;
 using BackMaster.Core.Scheduling;
 using BackMaster.Core.Security;
 using Xunit;
@@ -79,6 +80,178 @@ public class RequestHandlerTests
     {
         var huge = "{\"command\":\"unlock\",\"phrase\":\"" + new string('a', ServiceProtocol.MaxRequestChars) + "\"}";
         Assert.False(ServiceProtocol.Decode<ServiceResponse>(Handler().HandleLine(huge))!.Ok);
+    }
+
+    // ---- Saving: the service is the only writer, and only for the phrase holder ----
+
+    private static readonly string PolicyJson = PolicyLoader.Serialize(ClassroomPolicy.Default with
+    {
+        Schedule = ClassroomPolicy.Default.Schedule with { Mode = EnforcementMode.AlwaysOff },
+    });
+    private static readonly PipeCaller Elevated = new(true);
+    private static readonly PipeCaller Student = new(false);
+
+    private readonly List<(ClassroomPolicy Policy, string? Verifier)> _saved = new();
+    private string? _stored;
+    private bool _phraseWasSet;
+
+    /// <summary>A handler whose verifier store and "phrase was set" marker live in this test.</summary>
+    private RequestHandler Saving(string? stored, bool phraseWasSet)
+    {
+        _stored = stored;
+        _phraseWasSet = phraseWasSet;
+        return new RequestHandler(() => SampleStatus, () => _stored, new AttemptThrottle(), () => _now,
+            phraseWasSet: () => _phraseWasSet,
+            save: (policy, verifier) =>
+            {
+                _saved.Add((policy, verifier));
+                if (verifier is not null)
+                {
+                    _stored = verifier;
+                    _phraseWasSet = true;
+                }
+            });
+    }
+
+    private static ServiceRequest SaveRequest(string? token, string? verifier = null, string? json = null) =>
+        new(Commands.Save, Token: token, PolicyJson: json ?? PolicyJson, Verifier: verifier);
+
+    [Fact]
+    public void The_correct_phrase_returns_a_token_that_allows_saving()
+    {
+        var h = Saving(Verifier, phraseWasSet: true);
+        var unlock = h.Handle(new ServiceRequest(Commands.Unlock, "отвори настройките"));
+        Assert.False(string.IsNullOrEmpty(unlock.Token));
+
+        var r = h.Handle(SaveRequest(unlock.Token), Student);
+        Assert.True(r.Ok);
+        Assert.Equal(SaveResult.Saved, r.Save);
+        Assert.Equal(EnforcementMode.AlwaysOff, Assert.Single(_saved).Policy.Schedule.Mode);
+    }
+
+    [Fact]
+    public void A_wrong_phrase_returns_no_token()
+    {
+        var r = Saving(Verifier, phraseWasSet: true).Handle(new ServiceRequest(Commands.Unlock, "грешна фраза"));
+        Assert.Null(r.Token);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF")]
+    public void Saving_without_a_valid_token_is_refused_even_for_an_elevated_administrator(string? token)
+    {
+        var r = Saving(Verifier, phraseWasSet: true).Handle(SaveRequest(token, PhraseVerifier.Create("студентска фраза", 100_000)), Elevated);
+        Assert.False(r.Ok);
+        Assert.Equal(SaveResult.Unauthorized, r.Save);
+        Assert.Empty(_saved);
+    }
+
+    [Fact]
+    public void A_token_expires_after_it_goes_unused()
+    {
+        var h = Saving(Verifier, phraseWasSet: true);
+        string token = h.Handle(new ServiceRequest(Commands.Unlock, "отвори настройките")).Token!;
+
+        _now += RequestHandler.TokenLifetime - TimeSpan.FromMinutes(1);
+        Assert.Equal(SaveResult.Saved, h.Handle(SaveRequest(token)).Save); // use extends it
+
+        _now += RequestHandler.TokenLifetime - TimeSpan.FromMinutes(1);
+        Assert.Equal(SaveResult.Saved, h.Handle(SaveRequest(token)).Save);
+
+        _now += RequestHandler.TokenLifetime;
+        Assert.Equal(SaveResult.Unauthorized, h.Handle(SaveRequest(token)).Save);
+    }
+
+    [Fact]
+    public void A_new_phrase_ends_other_unlocked_sessions_but_not_the_one_that_set_it()
+    {
+        var h = Saving(Verifier, phraseWasSet: true);
+        string mine = h.Handle(new ServiceRequest(Commands.Unlock, "отвори настройките")).Token!;
+        string other = h.Handle(new ServiceRequest(Commands.Unlock, "отвори настройките")).Token!;
+
+        Assert.Equal(SaveResult.Saved, h.Handle(SaveRequest(mine, PhraseVerifier.Create("нова фраза за час", 100_000))).Save);
+        Assert.Equal(SaveResult.Saved, h.Handle(SaveRequest(mine)).Save);
+        Assert.Equal(SaveResult.Unauthorized, h.Handle(SaveRequest(other)).Save);
+    }
+
+    [Fact]
+    public void First_time_setup_needs_an_elevated_caller_and_a_new_phrase()
+    {
+        var h = Saving(stored: null, phraseWasSet: false);
+        string verifier = PhraseVerifier.Create("първа учителска фраза", 100_000);
+
+        Assert.Equal(UnlockResult.NotConfigured, h.Handle(new ServiceRequest(Commands.Unlock, "каквото и да е")).Unlock);
+        Assert.Equal(SaveResult.Unauthorized, h.Handle(SaveRequest(null, verifier), Student).Save);
+        Assert.Equal(SaveResult.Invalid, h.Handle(SaveRequest(null), Elevated).Save);
+        Assert.Empty(_saved);
+
+        Assert.Equal(SaveResult.Saved, h.Handle(SaveRequest(null, verifier), Elevated).Save);
+        Assert.Equal(verifier, Assert.Single(_saved).Verifier);
+
+        // From now on the door is shut: the phrase is needed like everywhere else.
+        Assert.Equal(SaveResult.Unauthorized, h.Handle(SaveRequest(null, PhraseVerifier.Create("втора фраза тук", 100_000)), Elevated).Save);
+        Assert.Equal(UnlockResult.Accepted, h.Handle(new ServiceRequest(Commands.Unlock, "първа учителска фраза")).Unlock);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("plaintext-in-the-file")]
+    public void A_removed_or_damaged_verifier_after_a_phrase_was_set_is_tampering(string? stored)
+    {
+        var h = Saving(stored, phraseWasSet: true);
+        var unlock = h.Handle(new ServiceRequest(Commands.Unlock, "отвори настройките"));
+        Assert.Equal(UnlockResult.Tampered, unlock.Unlock);
+        Assert.Null(unlock.Token);
+
+        // And it never reopens first-time setup, not even for an elevated caller.
+        var save = h.Handle(SaveRequest(null, PhraseVerifier.Create("студентска фраза", 100_000)), Elevated);
+        Assert.Equal(SaveResult.Unauthorized, save.Save);
+        Assert.Empty(_saved);
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("""{"schemaVersion":99}""")]
+    public void An_invalid_policy_is_refused_and_not_written(string json)
+    {
+        var h = Saving(Verifier, phraseWasSet: true);
+        string token = h.Handle(new ServiceRequest(Commands.Unlock, "отвори настройките")).Token!;
+        var r = h.Handle(SaveRequest(token, json: json));
+        Assert.Equal(SaveResult.Invalid, r.Save);
+        Assert.NotNull(r.Error);
+        Assert.Empty(_saved);
+    }
+
+    [Fact]
+    public void A_malformed_new_verifier_is_refused()
+    {
+        var h = Saving(Verifier, phraseWasSet: true);
+        string token = h.Handle(new ServiceRequest(Commands.Unlock, "отвори настройките")).Token!;
+        Assert.Equal(SaveResult.Invalid, h.Handle(SaveRequest(token, verifier: "the phrase in plain text")).Save);
+        Assert.Empty(_saved);
+    }
+
+    [Fact]
+    public void A_failed_write_is_reported()
+    {
+        var h = new RequestHandler(() => SampleStatus, () => Verifier, new AttemptThrottle(), () => _now,
+            save: (_, _) => throw new IOException("disk full"));
+        string token = h.Handle(new ServiceRequest(Commands.Unlock, "отвори настройките")).Token!;
+        var r = h.Handle(SaveRequest(token));
+        Assert.Equal(SaveResult.Failed, r.Save);
+        Assert.Equal("disk full", r.Error);
+    }
+
+    [Fact]
+    public void A_save_request_survives_the_wire_format()
+    {
+        var h = Saving(Verifier, phraseWasSet: true);
+        string token = h.Handle(new ServiceRequest(Commands.Unlock, "отвори настройките")).Token!;
+        var reply = ServiceProtocol.Decode<ServiceResponse>(h.HandleLine(ServiceProtocol.Encode(SaveRequest(token)), Student))!;
+        Assert.Equal(SaveResult.Saved, reply.Save);
     }
 
     [Fact]

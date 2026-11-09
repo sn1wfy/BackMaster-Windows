@@ -1,6 +1,7 @@
 using BackMaster.Core.Filtering;
 using BackMaster.Core.Policy;
 using BackMaster.Core.Scheduling;
+using BackMaster.Core.Security;
 using BackMaster.Platform;
 
 namespace BackMaster.Service;
@@ -18,6 +19,7 @@ public sealed class EnforcementWorker : BackgroundService
     private readonly EnforcementState _state;
     private readonly ILogger<EnforcementWorker> _log;
     private readonly HostsFileWriter _hosts;
+    private readonly PhraseMarker _marker;
 
     private ClassroomPolicy _policy = ClassroomPolicy.Default;
     private ClassSchedule _schedule = PolicyLoader.ToSchedule(ClassroomPolicy.Default);
@@ -28,10 +30,11 @@ public sealed class EnforcementWorker : BackgroundService
     private string? _policyError;
     private bool? _lastEnforce;
 
-    public EnforcementWorker(ServiceOptions options, EnforcementState state, ILogger<EnforcementWorker> log)
+    public EnforcementWorker(ServiceOptions options, EnforcementState state, PhraseMarker marker, ILogger<EnforcementWorker> log)
     {
         _options = options;
         _state = state;
+        _marker = marker;
         _log = log;
         _hosts = new HostsFileWriter(options.Paths.HostsFile);
     }
@@ -91,7 +94,22 @@ public sealed class EnforcementWorker : BackgroundService
                 SecureFiles.WriteAtomic(paths.PolicyFile, json);
                 _log.LogInformation("Created {Policy} from the default policy.", paths.PolicyFile);
             }
-            if (!File.Exists(paths.VerifierFile))
+            if (PhraseVerifier.IsWellFormed(PolicyStore.ReadVerifier(paths)))
+            {
+                // Record (and re-lock) the marker on every start, so upgraded machines get it
+                // and a loosened registry key does not stay loosened.
+                try
+                {
+                    _marker.Set();
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+                {
+                    _log.LogWarning(e, "Could not record that an unlock phrase is set.");
+                }
+            }
+            else if (_marker.IsSet)
+                _log.LogError("The unlock phrase was set on this PC, but its verifier is missing or damaged. Settings stay locked until the phrase is reset with Remove-BackMaster.ps1 -ResetPhrase.");
+            else
                 _log.LogWarning("No unlock phrase is set. Open \"BackMaster Settings (Administrator)\" from the Start menu to set one.");
         }
         catch (Exception e)

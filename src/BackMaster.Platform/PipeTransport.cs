@@ -1,5 +1,7 @@
+using System.ComponentModel;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Security;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -9,9 +11,10 @@ namespace BackMaster.Platform;
 
 /// <summary>
 /// The service end of the pipe. Any signed-in user may connect (the tray runs as the
-/// student); network access is denied. Each connection gets one request and one reply.
+/// student); network access is denied. Each connection gets one request and one reply,
+/// and the handler is told whether the calling process is elevated.
 /// </summary>
-public static class PipeServer
+public static partial class PipeServer
 {
     private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly TimeSpan ClientTimeout = TimeSpan.FromSeconds(5);
@@ -29,7 +32,7 @@ public static class PipeServer
     }
 
     /// <summary>Serves requests until <paramref name="cancel"/> fires.</summary>
-    public static async Task RunAsync(string pipeName, Func<string, string> handle, Action<Exception>? onError, CancellationToken cancel)
+    public static async Task RunAsync(string pipeName, Func<string, PipeCaller, string> handle, Action<Exception>? onError, CancellationToken cancel)
     {
         var security = BuildSecurity();
         while (!cancel.IsCancellationRequested)
@@ -55,7 +58,7 @@ public static class PipeServer
         }
     }
 
-    private static async Task ServeOneAsync(NamedPipeServerStream server, Func<string, string> handle, Action<Exception>? onError, CancellationToken cancel)
+    private static async Task ServeOneAsync(NamedPipeServerStream server, Func<string, PipeCaller, string> handle, Action<Exception>? onError, CancellationToken cancel)
     {
         await using var _ = server;
         try
@@ -65,8 +68,9 @@ public static class PipeServer
             using var reader = new StreamReader(server, Utf8, false, 1024, leaveOpen: true);
             string? line = await ReadLimitedLineAsync(reader, ServiceProtocol.MaxRequestChars + 1, timeout.Token).ConfigureAwait(false);
             if (line is null) return;
+            var caller = IdentifyCaller(server);
             // Unlock hashes for a moment; keep that off the accept loop.
-            string reply = await Task.Run(() => handle(line), cancel).ConfigureAwait(false);
+            string reply = await Task.Run(() => handle(line, caller), cancel).ConfigureAwait(false);
             byte[] bytes = Utf8.GetBytes(reply + "\n");
             await server.WriteAsync(bytes, timeout.Token).ConfigureAwait(false);
             await server.FlushAsync(timeout.Token).ConfigureAwait(false);
@@ -92,6 +96,55 @@ public static class PipeServer
         }
         return sb.ToString();
     }
+
+    /// <summary>
+    /// Whether the process on the other end runs elevated. Read from that process's own
+    /// token (the pipe tells us its process id), so the client cannot claim it. Any failure
+    /// counts as "not elevated", which only ever denies first-time setup.
+    /// </summary>
+    internal static PipeCaller IdentifyCaller(NamedPipeServerStream server)
+    {
+        nint process = 0, token = 0;
+        try
+        {
+            if (!GetNamedPipeClientProcessId(server.SafePipeHandle.DangerousGetHandle(), out uint pid)) return PipeCaller.Unknown;
+            process = OpenProcess(ProcessQueryLimitedInformation, false, pid);
+            if (process == 0) return PipeCaller.Unknown;
+            if (!OpenProcessToken(process, TokenQuery | TokenDuplicate, out token)) return PipeCaller.Unknown;
+            using var identity = new WindowsIdentity(token);
+            // A non-elevated administrator's token carries Administrators as deny-only, so
+            // this is true only for an elevated process (or SYSTEM).
+            return new PipeCaller(new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator));
+        }
+        catch (Exception e) when (e is Win32Exception or UnauthorizedAccessException or ArgumentException or SecurityException)
+        {
+            return PipeCaller.Unknown;
+        }
+        finally
+        {
+            if (token != 0) CloseHandle(token);
+            if (process != 0) CloseHandle(process);
+        }
+    }
+
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const uint TokenDuplicate = 0x0002;
+    private const uint TokenQuery = 0x0008;
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetNamedPipeClientProcessId(nint pipe, out uint clientProcessId);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial nint OpenProcess(uint desiredAccess, [MarshalAs(UnmanagedType.Bool)] bool inheritHandle, uint processId);
+
+    [LibraryImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool OpenProcessToken(nint process, uint desiredAccess, out nint token);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CloseHandle(nint handle);
 }
 
 /// <summary>The tray's end of the pipe.</summary>
@@ -142,6 +195,12 @@ public sealed partial class PipeClient
 
     public Task<ServiceResponse?> UnlockAsync(string phrase, CancellationToken cancel = default) =>
         SendAsync(new ServiceRequest(Commands.Unlock, phrase), TimeSpan.FromSeconds(15), cancel);
+
+    /// <param name="token">From an accepted unlock; null only for first-time setup.</param>
+    /// <param name="policyJson">The complete policy.json to write.</param>
+    /// <param name="verifier">A new phrase verifier (the hash, never the phrase), or null to keep the phrase.</param>
+    public Task<ServiceResponse?> SaveAsync(string? token, string policyJson, string? verifier, CancellationToken cancel = default) =>
+        SendAsync(new ServiceRequest(Commands.Save, Token: token, PolicyJson: policyJson, Verifier: verifier), TimeSpan.FromSeconds(20), cancel);
 
     private static bool ServerIsService(NamedPipeClientStream pipe) =>
         GetNamedPipeServerSessionId(pipe.SafePipeHandle.DangerousGetHandle(), out uint session) && session == 0;

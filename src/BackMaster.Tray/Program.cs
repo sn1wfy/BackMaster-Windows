@@ -5,17 +5,15 @@ namespace BackMaster.Tray;
 internal static class Program
 {
     /// <summary>
-    /// BackMaster.Tray.exe                 tray icon for the signed-in user (started at logon)
-    /// BackMaster.Tray.exe --admin         settings window for an administrator (Start menu shortcut)
-    /// BackMaster.Tray.exe --apply F HASH  elevated helper: write the settings in F (internal)
+    /// BackMaster.Tray.exe           tray icon for the signed-in user (started at logon)
+    /// BackMaster.Tray.exe --admin   settings window for an administrator (Start menu shortcut)
+    /// The tray never writes settings itself: the service saves them, and only for a caller
+    /// that unlocked with the phrase. There is deliberately no command-line way to save.
     /// </summary>
     [STAThread]
     private static int Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
-
-        if (args is ["--apply", var file, var hash])
-            return ApplyCommand.Run(file, hash);
 
         if (args is ["--admin"])
         {
@@ -33,7 +31,7 @@ internal static class Program
             if (!gate.Unlocked)
                 return 0;
 
-            Application.Run(new SettingsForm(DataPaths.Default, Messages.Load()));
+            Application.Run(new SettingsForm(DataPaths.Default, Messages.Load(), client, gate.Token, gate.SetupMode));
             return 0;
         }
 

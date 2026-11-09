@@ -69,6 +69,12 @@
       <RegistryValue Root="HKLM" Key="SOFTWARE\Policies\BraveSoftware\Brave" Name="DnsOverHttpsMode" Type="string" Value="off" />
       <RegistryValue Root="HKLM" Key="SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS" Name="Enabled" Type="integer" Value="0" />
       <RegistryValue Root="HKLM" Key="SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS" Name="Locked" Type="integer" Value="1" />
+      <!--
+        The service records "an unlock phrase has been set" here, in a key only SYSTEM can
+        write. The uninstaller runs as SYSTEM and removes it, so a reinstall starts with
+        first-time setup; while installed, a deleted phrase file counts as tampering.
+      -->
+      <RemoveRegistryKey Id="RemoveGuardKey" Root="HKLM" Key="SOFTWARE\BackMaster\Guard" Action="removeOnUninstall" />
     </Component>
 
   </Package>

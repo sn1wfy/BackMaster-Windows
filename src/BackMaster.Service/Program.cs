@@ -23,6 +23,11 @@ builder.Services.AddSingleton(options);
 builder.Services.AddSingleton<EnforcementState>();
 builder.Services.AddSingleton(new AttemptThrottle());
 builder.Services.AddSingleton(new AttemptFeed());
+// Where "a phrase has been set" is remembered: the SYSTEM-only registry key when installed,
+// a plain file next to the test data when run with --no-harden.
+builder.Services.AddSingleton(options.Harden
+    ? PhraseMarker.InRegistry()
+    : PhraseMarker.InFile(Path.Combine(options.Paths.DataDir, "phrase-was-set")));
 builder.Services.AddHostedService<EnforcementWorker>();
 builder.Services.AddHostedService<PipeWorker>();
 builder.Services.AddHostedService<DnsWatcher>();

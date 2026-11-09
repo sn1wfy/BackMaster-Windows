@@ -7,8 +7,10 @@ namespace BackMaster.Platform;
 /// <summary>
 /// Creates BackMaster's data folders with explicit permissions. %ProgramData% lets
 /// standard users create files in subfolders by default, so inheritance is cut and
-/// replaced with a fixed list: SYSTEM and Administrators full control, Users read (or
-/// nothing, for the private folder holding the phrase verifier).
+/// replaced with a fixed list. Only SYSTEM (the service) may change anything: on classroom
+/// PCs the students are local administrators, so Administrators get read access only, and
+/// nothing at all in the private folder that holds the phrase verifier. Settings change
+/// solely through the service, which checks the phrase first.
 /// </summary>
 public static class SecureFiles
 {
@@ -33,15 +35,34 @@ public static class SecureFiles
         Harden(paths.PrivateDir, usersCanRead: false);
     }
 
+    /// <summary>
+    /// The data folder's ACL: SYSTEM full control; Administrators and Users read only, and
+    /// a Deny on delete for Users. The private folder (<paramref name="usersCanRead"/> false)
+    /// gets SYSTEM alone, so even an administrator cannot read, replace or delete the verifier
+    /// without first taking ownership.
+    /// </summary>
     public static DirectorySecurity BuildSecurity(bool usersCanRead)
     {
         var security = new DirectorySecurity();
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         security.AddAccessRule(new FileSystemAccessRule(System, FileSystemRights.FullControl, Inherit, PropagationFlags.None, AccessControlType.Allow));
-        security.AddAccessRule(new FileSystemAccessRule(Administrators, FileSystemRights.FullControl, Inherit, PropagationFlags.None, AccessControlType.Allow));
         if (usersCanRead)
+        {
+            security.AddAccessRule(new FileSystemAccessRule(Administrators, FileSystemRights.ReadAndExecute, Inherit, PropagationFlags.None, AccessControlType.Allow));
             security.AddAccessRule(new FileSystemAccessRule(Users, FileSystemRights.ReadAndExecute, Inherit, PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(BuildDeleteDenial());
+        }
         return security;
+    }
+
+    /// <summary>True when this process runs as LocalSystem, i.e. as the installed service.</summary>
+    public static bool RunningAsSystem
+    {
+        get
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            return identity.IsSystem;
+        }
     }
 
     /// <summary>
@@ -98,6 +119,11 @@ public static class SecureFiles
         // The DACL is the protection and only needs change-permissions, which SYSTEM has.
         dir.SetAccessControl(BuildInstallLockSecurity());
 
+        // Files keep the owner the installer gave them (Administrators), and an owner can
+        // always grant itself delete. Hand every file and subfolder to SYSTEM and drop any
+        // explicit entries, so they carry only the folder's inherited lock.
+        ResetChildren(dir, recurse: true);
+
         // Moving the owner is the essential second half; setting an owner other than SYSTEM
         // needs SeRestorePrivilege, so fall back to SYSTEM if TrustedInstaller is refused.
         foreach (var owner in new[] { TrustedInstaller, System })
@@ -121,20 +147,82 @@ public static class SecureFiles
         var dir = new DirectoryInfo(directory);
         if (!dir.Exists) dir.Create();
         var security = BuildSecurity(usersCanRead);
-        // Taking ownership away from whoever created the folder needs elevation; the
-        // service and the elevated helper have it.
-        if (Elevation.IsElevated) security.SetOwner(Administrators);
+        // The owner can always rewrite the ACL, so it must be SYSTEM, not Administrators.
+        // Only the service runs as SYSTEM; an elevated administrator cannot assign SYSTEM
+        // as owner without extra privileges, and falls back to Administrators.
+        if (RunningAsSystem) security.SetOwner(System);
+        else if (Elevation.IsElevated) security.SetOwner(Administrators);
         dir.SetAccessControl(security);
+        if (RunningAsSystem) ResetChildren(dir, recurse: false);
+    }
+
+    /// <summary>
+    /// Makes SYSTEM the owner of everything under <paramref name="dir"/> and removes any
+    /// explicit permission entries, so each item carries only what it inherits from its
+    /// folder. Subfolders with their own protected ACL (the private folder) are left alone.
+    /// Runs as SYSTEM only; elsewhere it does nothing.
+    /// </summary>
+    public static void ResetChildren(DirectoryInfo dir, bool recurse)
+    {
+        if (!RunningAsSystem) return;
+        foreach (var file in dir.EnumerateFiles())
+            ResetToInherited(file);
+        if (!recurse) return;
+        foreach (var sub in dir.EnumerateDirectories())
+        {
+            if (sub.GetAccessControl().AreAccessRulesProtected) continue;
+            ResetToInherited(sub);
+            ResetChildren(sub, recurse: true);
+        }
+    }
+
+    private static void ResetToInherited(FileSystemInfo item)
+    {
+        try
+        {
+            switch (item)
+            {
+                case FileInfo file:
+                {
+                    var s = file.GetAccessControl();
+                    StripToInherited(s);
+                    file.SetAccessControl(s);
+                    break;
+                }
+                case DirectoryInfo d:
+                {
+                    var s = d.GetAccessControl();
+                    StripToInherited(s);
+                    d.SetAccessControl(s);
+                    break;
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or PrivilegeNotHeldException)
+        {
+            // An item in use or vanished; the next service start tries again.
+        }
+    }
+
+    private static void StripToInherited(FileSystemSecurity security)
+    {
+        foreach (FileSystemAccessRule rule in security.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier)))
+            security.PurgeAccessRules(rule.IdentityReference);
+        security.SetAccessRuleProtection(isProtected: false, preserveInheritance: false);
+        security.SetOwner(System);
     }
 
     /// <summary>
     /// Writes through a temporary file in the same folder and swaps it in, so a crash or
-    /// power cut never leaves a half-written policy. The new file inherits the folder's ACL.
+    /// power cut never leaves a half-written policy. The new file inherits the folder's ACL;
+    /// when the service writes it, SYSTEM also becomes its owner (a file created by SYSTEM
+    /// is otherwise owned by Administrators, who could then grant themselves write access).
     /// </summary>
     public static void WriteAtomic(string path, string content)
     {
         string temp = path + ".tmp";
         File.WriteAllText(temp, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         File.Move(temp, path, overwrite: true);
+        if (RunningAsSystem) ResetToInherited(new FileInfo(path));
     }
 }

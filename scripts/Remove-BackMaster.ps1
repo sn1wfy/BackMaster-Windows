@@ -5,11 +5,23 @@
     powershell -ExecutionPolicy Bypass -File .\scripts\Remove-BackMaster.ps1            # remove everything
     powershell -ExecutionPolicy Bypass -File .\scripts\Remove-BackMaster.ps1 -KeepData  # keep policy.json + phrase
     powershell -ExecutionPolicy Bypass -File .\scripts\Remove-BackMaster.ps1 -DryRun    # only report (no admin needed)
+    powershell -ExecutionPolicy Bypass -File .\scripts\Remove-BackMaster.ps1 -ResetPhrase  # only forget the unlock phrase
+
+  -ResetPhrase leaves BackMaster installed and running and only deletes the phrase and the
+  record that one was set, so "BackMaster Settings (Administrator)" offers first-time setup
+  again. Use it when the phrase is forgotten, or when the settings report that the phrase
+  file was removed or damaged.
+
+  BackMaster's data folder, install folder and registry key are writable only by SYSTEM
+  (students are local administrators, so Administrators get read access only). The steps
+  that delete them therefore run as SYSTEM through a one-off scheduled task, which also
+  works on any Windows display language.
 
   Every step is safe to repeat. The hosts file is backed up before it is changed.
 #>
 param(
     [switch]$KeepData,
+    [switch]$ResetPhrase,
     [switch]$DryRun
 )
 
@@ -19,6 +31,7 @@ $Hosts = Join-Path $env:SystemRoot "System32\drivers\etc\hosts"
 $DataDir = Join-Path $env:ProgramData "BackMaster"
 $BeginMarker = "# BEGIN BackMaster (managed automatically - do not edit)"
 $EndMarker = "# END BackMaster"
+$GuardKey = "HKLM\SOFTWARE\BackMaster\Guard"
 
 function Step([string]$text) { Write-Host "==> $text" -ForegroundColor Cyan }
 function Act([string]$text, [scriptblock]$action) {
@@ -26,10 +39,45 @@ function Act([string]$text, [scriptblock]$action) {
     else { Write-Host "    $text"; & $action }
 }
 
+# Runs "cmd.exe /c <command>" as LocalSystem through a one-off scheduled task and waits for
+# it. Only SYSTEM can change BackMaster's protected files and registry key without first
+# taking ownership of each one.
+function Invoke-AsSystem([string]$what, [string]$command) {
+    $name = "BackMaster-Cleanup-" + [guid]::NewGuid().ToString("N")
+    $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot "System32\cmd.exe") -Argument "/c $command"
+    $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+    Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Force | Out-Null
+    try {
+        Start-ScheduledTask -TaskName $name
+        $notYetRun = 267011   # SCHED_S_TASK_HAS_NOT_RUN
+        $deadline = (Get-Date).AddSeconds(60)
+        do {
+            Start-Sleep -Milliseconds 500
+            $state = (Get-ScheduledTask -TaskName $name).State
+            $result = (Get-ScheduledTaskInfo -TaskName $name).LastTaskResult
+        } while (($state -eq "Running" -or $result -eq $notYetRun) -and (Get-Date) -lt $deadline)
+        if ($result -ne 0) { Write-Host "    $what ended with code $result" -ForegroundColor Yellow }
+    }
+    finally {
+        Unregister-ScheduledTask -TaskName $name -Confirm:$false
+    }
+}
+
 $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $elevated -and -not $DryRun) {
     Write-Host "Run this from an elevated PowerShell (right-click > Run as administrator)." -ForegroundColor Red
     exit 1
+}
+
+if ($ResetPhrase) {
+    Step "Unlock phrase"
+    $verifier = Join-Path $DataDir "private\unlock.verifier"
+    Act "delete the phrase verifier and the record that a phrase was set" {
+        Invoke-AsSystem "Phrase reset" "del /f /q `"$verifier`" 2>nul & reg.exe delete `"$GuardKey`" /f >nul 2>&1 & exit /b 0"
+    }
+    Write-Host ""
+    Write-Host $(if ($DryRun) { "Dry run finished; nothing was changed." } else { "Done. Open `"BackMaster Settings (Administrator)`" from the Start menu to set a new phrase." }) -ForegroundColor Green
+    exit 0
 }
 
 Step "Tray"
@@ -95,6 +143,10 @@ foreach ($v in $values) {
         Act "delete $($v[0])\$($v[1])" { Remove-ItemProperty -Path $v[0] -Name $v[1] -Force }
     }
 }
+if (Test-Path "HKLM:\SOFTWARE\BackMaster\Guard") {
+    # Writable only by SYSTEM, so Remove-Item below could not delete it.
+    Act "delete $GuardKey (as SYSTEM)" { Invoke-AsSystem "Registry cleanup" "reg.exe delete `"$GuardKey`" /f" }
+}
 if (Test-Path "HKLM:\SOFTWARE\BackMaster") { Act "delete HKLM\SOFTWARE\BackMaster" { Remove-Item "HKLM:\SOFTWARE\BackMaster" -Recurse -Force } }
 
 Step "DNS lookup log (turned on by BackMaster for the fox)"
@@ -108,24 +160,16 @@ Step "Data folder $DataDir"
 if (-not (Test-Path $DataDir)) { Write-Host "    not present" }
 elseif ($KeepData) { Write-Host "    kept (-KeepData)" }
 else {
-    Act "take ownership and delete $DataDir" {
-        takeown.exe /f $DataDir /r /d y | Out-Null
-        icacls.exe $DataDir /reset /t /q | Out-Null
-        Remove-Item $DataDir -Recurse -Force
-    }
+    Act "delete $DataDir (as SYSTEM)" { Invoke-AsSystem "Data folder removal" "rd /s /q `"$DataDir`"" }
 }
 
 Step "Program files"
-# The service locks this folder like a system file: owned by TrustedInstaller, with
-# Administrators cut to read-only. The service was stopped above, so it will not reassert
-# it; take ownership and reset the ACL first, or the Remove-Item below is denied.
+# The service locks this folder like a system file: SYSTEM owns it and everything in it,
+# and Administrators may only read. The service was stopped above, so it will not reassert
+# the lock; SYSTEM still has full control and removes it.
 $programDir = Join-Path $env:ProgramFiles "BackMaster"
 if (Test-Path $programDir) {
-    Act "take ownership and delete $programDir" {
-        takeown.exe /f $programDir /r /d y | Out-Null
-        icacls.exe $programDir /reset /t /q | Out-Null
-        Remove-Item $programDir -Recurse -Force
-    }
+    Act "delete $programDir (as SYSTEM)" { Invoke-AsSystem "Program folder removal" "rd /s /q `"$programDir`"" }
 } else { Write-Host "    not present" }
 
 Write-Host ""

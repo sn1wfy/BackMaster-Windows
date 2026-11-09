@@ -60,27 +60,16 @@ public class PolicyStoreTests : IDisposable
     public void Dispose() => _dir.Dispose();
 
     [Fact]
-    public void An_untampered_payload_is_applied()
+    public void A_change_writes_the_policy_and_only_a_hash_of_the_phrase()
     {
         var change = new PolicyChange(ClassroomPolicy.Default with { Access = new AccessSection("Ctrl+Alt+F8") },
             PhraseVerifier.Create("учителска фраза", 100_000));
-        string payload = PolicyStore.Encode(change);
-
-        var decoded = PolicyStore.DecodeVerified(payload, PolicyStore.Hash(payload));
-        PolicyStore.Apply(Paths, decoded, harden: false);
+        PolicyStore.Apply(Paths, change, harden: false);
 
         Assert.Equal("Ctrl+Alt+F8", PolicyStore.LoadOrDefault(Paths).Access.Hotkey);
         Assert.True(PhraseVerifier.Verify("учителска фраза", PolicyStore.ReadVerifier(Paths)));
         Assert.DoesNotContain("учителска", File.ReadAllText(Paths.VerifierFile));
         Assert.DoesNotContain("pbkdf2", File.ReadAllText(Paths.PolicyFile));
-    }
-
-    [Fact]
-    public void A_payload_swapped_after_approval_is_refused()
-    {
-        string approved = PolicyStore.Encode(new PolicyChange(ClassroomPolicy.Default, null));
-        string swapped = PolicyStore.Encode(new PolicyChange(ClassroomPolicy.Default, PhraseVerifier.Create("студентска фраза", 100_000)));
-        Assert.Throws<InvalidDataException>(() => PolicyStore.DecodeVerified(swapped, PolicyStore.Hash(approved)));
     }
 
     [Fact]
@@ -113,23 +102,34 @@ public class PolicyStoreTests : IDisposable
 public class SecureFilesTests
 {
     [Fact]
-    public void Data_folder_acl_is_protected_and_users_can_only_read()
+    public void Data_folder_acl_is_protected_and_only_system_can_write()
     {
         var acl = SecureFiles.BuildSecurity(usersCanRead: true);
         Assert.True(acl.AreAccessRulesProtected);
         var rules = acl.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().ToList();
-        var users = Assert.Single(rules, r => r.IdentityReference.Equals(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null)));
+        var usersSid = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+        var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+
+        var users = Assert.Single(rules, r => r.IdentityReference.Equals(usersSid) && r.AccessControlType == AccessControlType.Allow);
         Assert.Equal(FileSystemRights.ReadAndExecute, users.FileSystemRights & ~FileSystemRights.Synchronize);
+        Assert.Contains(rules, r => r.IdentityReference.Equals(usersSid) && r.AccessControlType == AccessControlType.Deny);
+
+        // Students are local administrators, so Administrators must not be able to write,
+        // delete or re-permission policy.json themselves.
+        var admins = Assert.Single(rules, r => r.IdentityReference.Equals(adminsSid));
+        Assert.Equal(AccessControlType.Allow, admins.AccessControlType);
+        Assert.Equal(FileSystemRights.ReadAndExecute, admins.FileSystemRights & ~FileSystemRights.Synchronize);
+
         Assert.Contains(rules, r => r.IdentityReference.Equals(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null)) && r.FileSystemRights == FileSystemRights.FullControl);
     }
 
     [Fact]
-    public void Private_folder_acl_excludes_users()
+    public void Private_folder_acl_is_system_only()
     {
         var rules = SecureFiles.BuildSecurity(usersCanRead: false).GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>();
-        Assert.All(rules, r => Assert.True(
-            r.IdentityReference.Equals(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null)) ||
-            r.IdentityReference.Equals(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null))));
+        var rule = Assert.Single(rules);
+        Assert.Equal(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), rule.IdentityReference);
+        Assert.Equal(FileSystemRights.FullControl, rule.FileSystemRights);
     }
 
     [Fact]
@@ -199,9 +199,40 @@ public class PipeTests
         // student's program trying to impersonate the service.
         string pipe = "BackMaster.Test." + Guid.NewGuid().ToString("N");
         using var stop = new CancellationTokenSource();
-        var server = PipeServer.RunAsync(pipe, _ => ServiceProtocol.Encode(new ServiceResponse(true, Unlock: UnlockResult.Accepted)), null, stop.Token);
+        var server = PipeServer.RunAsync(pipe, (_, _) => ServiceProtocol.Encode(new ServiceResponse(true, Unlock: UnlockResult.Accepted)), null, stop.Token);
 
         Assert.Null(await new PipeClient(pipe, requireService: true).UnlockAsync("phrase sent to an impostor"));
+
+        stop.Cancel();
+        await server;
+    }
+
+    [Fact]
+    public async Task Saving_over_a_real_pipe_needs_the_token_from_the_phrase()
+    {
+        string pipe = "BackMaster.Test." + Guid.NewGuid().ToString("N");
+        var status = new ServiceStatus(true, EnforcementMode.Scheduled, DateTimeOffset.UtcNow, "Europe/Sofia", 52, "test");
+        ClassroomPolicy? saved = null;
+        PipeCaller? seen = null;
+        var handler = new RequestHandler(() => status, () => PhraseVerifier.Create("правилна фраза", 100_000), new AttemptThrottle(),
+            phraseWasSet: () => true, save: (policy, _) => saved = policy);
+        using var stop = new CancellationTokenSource();
+        var server = PipeServer.RunAsync(pipe, (line, caller) => { seen = caller; return handler.HandleLine(line, caller); }, null, stop.Token);
+
+        var client = new PipeClient(pipe, requireService: false);
+        string json = PolicyLoader.Serialize(ClassroomPolicy.Default with { Access = new AccessSection("Ctrl+Alt+F7") });
+
+        Assert.Equal(SaveResult.Unauthorized, (await client.SaveAsync(null, json, null))!.Save);
+        Assert.Null(saved);
+
+        string? token = (await client.UnlockAsync("правилна фраза"))!.Token;
+        Assert.False(string.IsNullOrEmpty(token));
+        Assert.Equal(SaveResult.Saved, (await client.SaveAsync(token, json, null))!.Save);
+        Assert.Equal("Ctrl+Alt+F7", saved!.Access.Hotkey);
+
+        // The service identified this test process; it runs elevated only if the test run is.
+        Assert.NotNull(seen);
+        Assert.Equal(Elevation.IsElevated, seen!.IsElevated);
 
         stop.Cancel();
         await server;

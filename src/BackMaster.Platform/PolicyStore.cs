@@ -1,12 +1,9 @@
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using BackMaster.Core.Policy;
 using BackMaster.Core.Security;
 
 namespace BackMaster.Platform;
 
-/// <summary>What the settings window asks the elevated helper to write.</summary>
+/// <summary>What the service writes after the settings window's save was authorised.</summary>
 /// <param name="Verifier">A new phrase verifier, or null to keep the current phrase.</param>
 public sealed record PolicyChange(ClassroomPolicy Policy, string? Verifier);
 
@@ -33,7 +30,10 @@ public static class PolicyStore
         }
     }
 
-    /// <summary>Writes a validated change. Must run elevated (or as SYSTEM) on a real installation.</summary>
+    /// <summary>
+    /// Writes a validated change. On a real installation only the service (SYSTEM) can,
+    /// because the data folder is read-only to everyone else, administrators included.
+    /// </summary>
     public static void Apply(DataPaths paths, PolicyChange change, bool harden = true)
     {
         PolicyLoader.Validate(change.Policy);
@@ -44,23 +44,5 @@ public static class PolicyStore
         else Directory.CreateDirectory(paths.PrivateDir);
         SecureFiles.WriteAtomic(paths.PolicyFile, PolicyLoader.Serialize(change.Policy));
         if (change.Verifier is not null) SecureFiles.WriteAtomic(paths.VerifierFile, change.Verifier);
-    }
-
-    // The change travels to the elevated helper through a file in the user's temp folder.
-    // Its SHA-256 goes on the helper's command line, which the user cannot alter after
-    // approving the UAC prompt, so swapping the file in between is detected.
-
-    public static string Encode(PolicyChange change) => JsonSerializer.Serialize(change, PolicyLoader.JsonOptions);
-
-    public static string Hash(string payload) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))).ToLowerInvariant();
-
-    public static PolicyChange DecodeVerified(string payload, string expectedSha256)
-    {
-        if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(Hash(payload)), Encoding.ASCII.GetBytes(expectedSha256.ToLowerInvariant())))
-            throw new InvalidDataException("The settings file changed after it was handed over; nothing was saved.");
-        var change = JsonSerializer.Deserialize<PolicyChange>(payload, PolicyLoader.JsonOptions)
-                     ?? throw new InvalidDataException("The settings file is empty.");
-        // Round-trip through the loader so missing sections get the same defaults as on disk.
-        return change with { Policy = PolicyLoader.Parse(PolicyLoader.Serialize(change.Policy)) };
     }
 }

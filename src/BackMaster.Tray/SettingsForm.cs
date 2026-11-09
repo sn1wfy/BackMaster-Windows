@@ -2,6 +2,7 @@ using System.Globalization;
 using BackMaster.Core.Companion;
 using BackMaster.Core.Filtering;
 using BackMaster.Core.Hotkeys;
+using BackMaster.Core.Ipc;
 using BackMaster.Core.Policy;
 using BackMaster.Core.Scheduling;
 using BackMaster.Core.Security;
@@ -11,9 +12,10 @@ namespace BackMaster.Tray;
 
 /// <summary>
 /// The administrator's settings. Opening it needs the phrase on both paths — the tray and
-/// the elevated Start-menu shortcut alike; saving always needs Windows administrator
-/// approval, because the files it writes are protected. The window itself never changes
-/// the machine.
+/// the elevated Start-menu shortcut alike. The window never writes anything itself: it
+/// sends the settings to the service together with the token the phrase earned, and the
+/// service (the only writer of the protected files) saves them. Windows administrator
+/// rights are neither needed nor sufficient, because students have them too.
 /// </summary>
 internal sealed class SettingsForm : Form
 {
@@ -27,6 +29,9 @@ internal sealed class SettingsForm : Form
     private readonly DataPaths _paths;
     private readonly CompanionMessages _messages;
     private readonly ClassroomPolicy _original;
+    private readonly PipeClient _client;
+    private string? _token;
+    private bool _setupMode;
 
     private readonly ComboBox _mode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
     private readonly TextBox _timeZone = new() { Width = 260 };
@@ -49,10 +54,15 @@ internal sealed class SettingsForm : Form
     private readonly Label _status = new() { AutoSize = true, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
     private readonly Button _save = new() { Text = "Запази…", AutoSize = true };
 
-    public SettingsForm(DataPaths paths, CompanionMessages messages)
+    /// <param name="token">From the accepted unlock; saving without one is refused by the service.</param>
+    /// <param name="setupMode">No phrase exists yet: the first save must set one.</param>
+    public SettingsForm(DataPaths paths, CompanionMessages messages, PipeClient? client = null, string? token = null, bool setupMode = false)
     {
         _paths = paths;
         _messages = messages;
+        _client = client ?? new PipeClient();
+        _token = token;
+        _setupMode = setupMode;
         string? loadError = null;
         try
         {
@@ -64,7 +74,7 @@ internal sealed class SettingsForm : Form
             loadError = e.Message;
         }
 
-        Text = "BackMaster — настройки" + (Elevation.IsElevated ? " (администратор)" : "");
+        Text = "BackMaster — настройки" + (_setupMode ? " (първоначална настройка)" : "");
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(620, 520);
@@ -178,10 +188,9 @@ internal sealed class SettingsForm : Form
         grid.Controls.Add(_newPhrase, 1, 2);
         grid.Controls.Add(Caption("Повторете фразата:"), 0, 3);
         grid.Controls.Add(_confirmPhrase, 1, 3);
-        bool hasPhrase = !Elevation.IsElevated || PhraseVerifier.IsWellFormed(PolicyStore.ReadVerifier(_paths));
-        grid.Controls.Add(Hint(hasPhrase
-            ? "Оставете полетата празни, за да запазите сегашната фраза. Пази се само неин хеш (PBKDF2-SHA256), достъпен само за администратори."
-            : "Все още няма зададена фраза — задайте я тук, за да работи клавишната комбинация."), 1, 4);
+        grid.Controls.Add(Hint(_setupMode
+            ? "Все още няма зададена фраза — задайте я тук. Без нея настройките не могат да бъдат записани."
+            : "Оставете полетата празни, за да запазите сегашната фраза. Пази се само неин хеш (PBKDF2-SHA256), достъпен само за службата на BackMaster."), 1, 4);
         return Page("Достъп", grid);
     }
 
@@ -278,6 +287,10 @@ internal sealed class SettingsForm : Form
             if (phrase != _confirmPhrase.Text) errors.Add("Двете полета за фраза не съвпадат.");
             else if (PhraseVerifier.Weakness(phrase) is { } why) errors.Add(why);
         }
+        else if (_setupMode)
+        {
+            errors.Add("Това е първоначалната настройка: задайте фраза в раздел „Достъп“.");
+        }
         if (errors.Count > 0)
         {
             MessageBox.Show(this, string.Join("\n", errors), "Проверете настройките", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -286,13 +299,29 @@ internal sealed class SettingsForm : Form
 
         UseWaitCursor = true;
         _save.Enabled = false;
-        _status.Text = "Записване… потвърдете администраторското разрешение.";
+        _status.Text = "Записване…";
         string? failure;
         try
         {
+            // Only the verifier (a salted hash) travels to the service, never the phrase.
             string? verifier = phrase.Length > 0 ? await Task.Run(() => PhraseVerifier.Create(phrase)) : null;
-            // Waiting for the elevated helper blocks; keep the window responsive.
-            failure = await Task.Run(() => ApplyCommand.Save(new PolicyChange(policy, verifier)));
+            var response = await _client.SaveAsync(_token, PolicyLoader.Serialize(policy), verifier);
+            failure = response switch
+            {
+                null => "Службата на BackMaster не отговаря; нищо не е записано.",
+                { Save: SaveResult.Saved } => null,
+                { Save: SaveResult.Unauthorized } => "Записът е отказан: сесията изтече или фразата беше сменена. Затворете прозореца и отключете отново с фразата.",
+                { Save: SaveResult.Invalid } r => "Настройките са отхвърлени: " + r.Error,
+                var r => "Настройките не бяха записани: " + r.Error,
+            };
+
+            // After first-time setup there is a phrase but no token yet; unlock with the
+            // phrase just set, so further saves from this window keep working.
+            if (failure is null && _setupMode)
+            {
+                _setupMode = false;
+                _token = (await _client.UnlockAsync(phrase))?.Token;
+            }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
         {

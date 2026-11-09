@@ -181,17 +181,18 @@ internal sealed class TrayApp : ApplicationContext
         _phraseDialog.FormClosed += (_, _) =>
         {
             bool unlocked = _phraseDialog.Unlocked;
+            string? token = _phraseDialog.Token;
             _phraseDialog.Dispose();
             _phraseDialog = null;
-            if (unlocked) OpenSettings();
+            if (unlocked) OpenSettings(token);
         };
         _phraseDialog.Show();
         _phraseDialog.Activate();
     }
 
-    private void OpenSettings()
+    private void OpenSettings(string? token)
     {
-        _settings = new SettingsForm(_paths, _messages);
+        _settings = new SettingsForm(_paths, _messages, _client, token);
         _settings.FormClosed += (_, _) =>
         {
             _settings.Dispose();
