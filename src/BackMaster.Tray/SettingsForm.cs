@@ -41,6 +41,7 @@ internal sealed class SettingsForm : Form
     };
     private readonly TextBox _aiDomains = MultilineBox();
     private readonly TextBox _otherDomains = MultilineBox();
+    private readonly TextBox _blockedApps = MultilineBox();
     private readonly TextBox _hotkey = new() { ReadOnly = true, Width = 260, BackColor = SystemColors.Window };
     private readonly Label _hotkeyHint = new() { AutoSize = true, ForeColor = SystemColors.GrayText };
     private readonly TextBox _newPhrase = new() { UseSystemPasswordChar = true, Width = 260, MaxLength = 256 };
@@ -73,6 +74,7 @@ internal sealed class SettingsForm : Form
         var tabs = new TabControl { Dock = DockStyle.Fill };
         tabs.TabPages.Add(ScheduleTab());
         tabs.TabPages.Add(SitesTab());
+        tabs.TabPages.Add(AppsTab());
         tabs.TabPages.Add(AccessTab());
 
         var bottom = new TableLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, ColumnCount = 3, Padding = new Padding(8) };
@@ -149,6 +151,20 @@ internal sealed class SettingsForm : Form
         return Page("Сайтове", grid);
     }
 
+    private TabPage AppsTab()
+    {
+        var grid = Grid(2);
+        grid.Controls.Add(Hint("По едно име на програма на ред, без пътя (например steam, Minecraft, VirtualBox). " +
+            "Може да се ползва * (например *BeachBuggy*). Програмите се затварят веднага и по всяко време, " +
+            "освен когато режимът е „Изключено“. Критични системни процеси на Windows никога не се затварят."), 0, 0);
+        grid.SetColumnSpan(grid.GetControlFromPosition(0, 0)!, 2);
+        grid.Controls.Add(Caption("Блокирани програми:"), 0, 1);
+        grid.Controls.Add(_blockedApps, 1, 1);
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        return Page("Игри и програми", grid);
+    }
+
     private TabPage AccessTab()
     {
         _hotkey.KeyDown += CaptureHotkey;
@@ -177,6 +193,7 @@ internal sealed class SettingsForm : Form
         foreach (var period in p.Schedule.Periods) _periods.Rows.Add(period.Day, period.Start, period.End);
         _aiDomains.Lines = p.Filtering.AiDomains.ToArray();
         _otherDomains.Lines = p.Filtering.BlockedDomains.ToArray();
+        _blockedApps.Lines = p.Apps.BlockedProcesses.ToArray();
         _hotkey.Text = p.Access.Hotkey;
         _hotkeyHint.Text = "Щракнете в полето и натиснете новата комбинация (Ctrl или Alt + буква, цифра или F1–F24).";
     }
@@ -232,8 +249,15 @@ internal sealed class SettingsForm : Form
             Schedule = new ScheduleSection(((Choice<EnforcementMode>)_mode.SelectedItem!).Value, _timeZone.Text.Trim(), periods),
             Filtering = new FilteringSection(Domains(_aiDomains), Domains(_otherDomains)),
             Access = new AccessSection(_hotkey.Text),
+            Apps = new AppSection(AppNames(_blockedApps)),
         };
     }
+
+    /// <summary>Trims each line and drops blanks and duplicates, keeping the names as typed.</summary>
+    private static List<string> AppNames(TextBox box) =>
+        box.Lines.Select(l => l.Trim()).Where(l => l.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
     /// <summary>Normalizes each line; unusable lines are kept as typed so validation names them.</summary>
     private static List<string> Domains(TextBox box) =>

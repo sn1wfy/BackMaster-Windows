@@ -26,6 +26,7 @@ builder.Services.AddSingleton(new AttemptFeed());
 builder.Services.AddHostedService<EnforcementWorker>();
 builder.Services.AddHostedService<PipeWorker>();
 builder.Services.AddHostedService<DnsWatcher>();
+builder.Services.AddHostedService<AppGuard>();
 
 builder.Build().Run();
 

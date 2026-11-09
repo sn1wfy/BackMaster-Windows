@@ -29,5 +29,18 @@
   "access": {
     "_comment": "Global shortcut that opens the phrase dialog for the settings window. The phrase itself is stored only as a hash, in a separate file readable by Administrators.",
     "hotkey": "Ctrl+Alt+Shift+B"
+  },
+  "apps": {
+    "_comment": "Programs closed on sight at ALL times except when mode is AlwaysOff - games, their launchers, and the VM software students use to bypass the block. Names are process names without .exe and without a path; '*' is a wildcard. Critical Windows processes are never closed. Confirm a Store game's exact process name in Task Manager > Details.",
+    "blockedProcesses": [
+      "steam", "steamwebhelper", "EpicGamesLauncher", "EpicWebHelper",
+      "Minecraft", "MinecraftLauncher", "Minecraft.Windows", "MinecraftOEMLauncher",
+      "TLauncher", "lunarclient", "PrismLauncher", "MultiMC", "ATLauncher", "HMCL",
+      "GDLauncher", "CurseForge", "Modrinth", "SKLauncher", "Technic", "Badlion*", "Feather*",
+      "RobloxPlayerBeta", "RobloxPlayerLauncher",
+      "*BeachBuggy*",
+      "VirtualBox", "VirtualBoxVM", "VBoxHeadless", "VBoxSVC", "VBoxManage",
+      "vmware", "vmware-vmx", "vmplayer", "vmware-tray", "qemu-system*"
+    ]
   }
 }

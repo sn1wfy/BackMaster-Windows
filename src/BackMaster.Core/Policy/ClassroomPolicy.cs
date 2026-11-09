@@ -11,7 +11,8 @@ public sealed record ClassroomPolicy(
     int SchemaVersion,
     ScheduleSection Schedule,
     FilteringSection Filtering,
-    AccessSection Access)
+    AccessSection Access,
+    AppSection Apps)
 {
     public const int CurrentSchemaVersion = 1;
 
@@ -22,7 +23,8 @@ public sealed record ClassroomPolicy(
             ClassSchedule.DefaultTimeZoneId,
             ClassSchedule.DefaultWindows.Select(PeriodSpec.From).ToList()),
         FilteringSection.Default,
-        AccessSection.Default);
+        AccessSection.Default,
+        AppSection.Default);
 }
 
 public sealed record ScheduleSection(EnforcementMode Mode, string TimeZone, IReadOnlyList<PeriodSpec> Periods);
@@ -59,4 +61,36 @@ public sealed record FilteringSection(IReadOnlyList<string> AiDomains, IReadOnly
 public sealed record AccessSection(string Hotkey)
 {
     public static AccessSection Default { get; } = new("Ctrl+Alt+Shift+B");
+}
+
+/// <summary>
+/// Programs the service terminates on sight. Unlike the website block, this is not tied to
+/// the timetable: a listed program is closed whenever enforcement is not turned off
+/// (AlwaysOff), because games and virtual machines have no place on a school PC at any hour.
+/// </summary>
+/// <param name="BlockedProcesses">
+/// Process image names, without the ".exe" and without a path; matching ignores case, and a
+/// "*" is a wildcard (e.g. "Badlion*", "*BeachBuggy*"). A lone "*" is ignored, and a short
+/// list of critical Windows processes is never killed, so a careless entry cannot brick the
+/// session.
+/// </param>
+public sealed record AppSection(IReadOnlyList<string> BlockedProcesses)
+{
+    public static AppSection Default { get; } = new(new[]
+    {
+        // Game stores and launchers.
+        "steam", "steamwebhelper", "EpicGamesLauncher", "EpicWebHelper",
+        // Minecraft: Java and Bedrock (Store), plus the launchers students install themselves.
+        "Minecraft", "MinecraftLauncher", "Minecraft.Windows", "MinecraftOEMLauncher",
+        "TLauncher", "lunarclient", "PrismLauncher", "MultiMC", "ATLauncher", "HMCL",
+        "GDLauncher", "CurseForge", "Modrinth", "SKLauncher", "Technic", "Badlion*", "Feather*",
+        // Roblox.
+        "RobloxPlayerBeta", "RobloxPlayerLauncher",
+        // Beach Buggy Racing (Microsoft Store). Confirm the exact process name on the PC.
+        "*BeachBuggy*",
+        // Virtual machines, which students use to escape the block entirely. Remove these if
+        // a VM is part of your lessons.
+        "VirtualBox", "VirtualBoxVM", "VBoxHeadless", "VBoxSVC", "VBoxManage",
+        "vmware", "vmware-vmx", "vmplayer", "vmware-tray", "qemu-system*",
+    });
 }

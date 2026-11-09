@@ -23,6 +23,7 @@ public sealed class EnforcementWorker : BackgroundService
     private ClassSchedule _schedule = PolicyLoader.ToSchedule(ClassroomPolicy.Default);
     private IReadOnlyList<string> _domains = PolicyLoader.BlockedDomains(ClassroomPolicy.Default);
     private BlockMatcher _matcher = BlockMatcher.From(ClassroomPolicy.Default);
+    private ProcessBlockList _apps = ProcessBlockList.From(ClassroomPolicy.Default);
     private DateTime _policyStamp = DateTime.MinValue;
     private string? _policyError;
     private bool? _lastEnforce;
@@ -143,7 +144,7 @@ public sealed class EnforcementWorker : BackgroundService
         {
             _log.LogWarning("The hosts file did not match the policy and was corrected.");
         }
-        _state.Update(_policy, decision, _matcher, wanted.Count, _policyError);
+        _state.Update(_policy, decision, _matcher, _apps, wanted.Count, _policyError);
     }
 
     private void ReloadPolicyIfChanged()
@@ -159,6 +160,7 @@ public sealed class EnforcementWorker : BackgroundService
             _schedule = PolicyLoader.ToSchedule(policy);
             _domains = PolicyLoader.BlockedDomains(policy);
             _matcher = BlockMatcher.From(policy);
+            _apps = ProcessBlockList.From(policy);
             _policy = policy;
             _policyError = null;
             _log.LogInformation("Policy loaded: mode {Mode}, {Periods} periods in {Zone}, {Domains} domains.",
