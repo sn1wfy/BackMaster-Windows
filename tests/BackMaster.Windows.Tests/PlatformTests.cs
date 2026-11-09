@@ -168,6 +168,48 @@ public class SecureFilesTests
     }
 }
 
+public class ServiceLockTests
+{
+    // Service access rights (winsvc.h) and standard rights.
+    private const int ChangeConfig = 0x0002, Start = 0x0010, Stop = 0x0020, PauseContinue = 0x0040;
+    private const int Delete = 0x10000, WriteDac = 0x40000, WriteOwner = 0x80000;
+
+    private static int MaskFor(WellKnownSidType who)
+    {
+        var sid = new SecurityIdentifier(who, null);
+        var sd = new RawSecurityDescriptor(ServiceLock.Sddl);
+        return sd.DiscretionaryAcl!.Cast<CommonAce>()
+            .Where(a => a.AceQualifier == AceQualifier.AccessAllowed && a.SecurityIdentifier.Equals(sid))
+            .Aggregate(0, (mask, a) => mask | a.AccessMask);
+    }
+
+    [Fact]
+    public void Administrators_can_start_but_not_stop_reconfigure_or_delete_the_service()
+    {
+        int admins = MaskFor(WellKnownSidType.BuiltinAdministratorsSid);
+        Assert.NotEqual(0, admins & Start);
+        foreach (int right in new[] { Stop, PauseContinue, ChangeConfig, Delete, WriteDac, WriteOwner })
+            Assert.Equal(0, admins & right);
+    }
+
+    [Fact]
+    public void System_keeps_full_control_so_uninstall_and_upgrade_still_work()
+    {
+        int system = MaskFor(WellKnownSidType.LocalSystemSid);
+        foreach (int right in new[] { Start, Stop, PauseContinue, ChangeConfig, Delete, WriteDac, WriteOwner })
+            Assert.NotEqual(0, system & right);
+    }
+
+    [Fact]
+    public void The_list_has_no_deny_entries_and_nothing_for_everyone()
+    {
+        var sd = new RawSecurityDescriptor(ServiceLock.Sddl);
+        var aces = sd.DiscretionaryAcl!.Cast<CommonAce>().ToList();
+        Assert.All(aces, a => Assert.Equal(AceQualifier.AccessAllowed, a.AceQualifier));
+        Assert.DoesNotContain(aces, a => a.SecurityIdentifier.Equals(new SecurityIdentifier(WellKnownSidType.WorldSid, null)));
+    }
+}
+
 public class PipeTests
 {
     [Fact]

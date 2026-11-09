@@ -15,7 +15,7 @@ using Microsoft.Extensions.Logging.EventLog;
 var options = ServiceOptions.FromArgs(args);
 
 var builder = Host.CreateApplicationBuilder(args);
-builder.Services.AddWindowsService(o => o.ServiceName = "BackMaster");
+builder.Services.AddWindowsService(o => o.ServiceName = ServiceLock.ServiceName);
 // The Event Log keeps only warnings by default; enforcement changes are worth seeing too.
 builder.Services.Configure<EventLogSettings>(s => s.SourceName = "BackMaster");
 builder.Logging.AddFilter<EventLogLoggerProvider>(level => level >= LogLevel.Information);

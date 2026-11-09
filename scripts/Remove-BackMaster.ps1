@@ -12,10 +12,11 @@
   again. Use it when the phrase is forgotten, or when the settings report that the phrase
   file was removed or damaged.
 
-  BackMaster's data folder, install folder and registry key are writable only by SYSTEM
-  (students are local administrators, so Administrators get read access only). The steps
-  that delete them therefore run as SYSTEM through a one-off scheduled task, which also
-  works on any Windows display language.
+  BackMaster's data folder, install folder, registry key and service controls are
+  writable only by SYSTEM (students are local administrators, so Administrators get read
+  access only). The steps that remove them therefore run as SYSTEM through a one-off
+  scheduled task, which also works on any Windows display language. BackMaster does not
+  appear in Settings > Apps; this script (or "msiexec /x BackMaster.msi") uninstalls it.
 
   Every step is safe to repeat. The hosts file is backed up before it is changed.
 #>
@@ -99,9 +100,10 @@ foreach ($code in $products) {
 Step "Service (in case the uninstall did not remove it)"
 $svc = Get-Service BackMaster -ErrorAction SilentlyContinue
 if ($svc) {
-    Act "stop and delete the BackMaster service" {
-        Stop-Service BackMaster -Force -ErrorAction SilentlyContinue
-        sc.exe delete BackMaster | Out-Null
+    # Only SYSTEM may stop or delete the service (it locks its own controls against
+    # administrators), so this runs as SYSTEM too.
+    Act "stop and delete the BackMaster service (as SYSTEM)" {
+        Invoke-AsSystem "Service removal" "sc.exe stop BackMaster >nul 2>&1 & sc.exe delete BackMaster"
     }
 } else { Write-Host "    not present" }
 Get-Process BackMaster.Service -ErrorAction SilentlyContinue | ForEach-Object {

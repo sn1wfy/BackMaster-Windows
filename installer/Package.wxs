@@ -6,6 +6,14 @@
            UpgradeCode="{485687A7-624F-4B4C-A25D-328CCE31939B}" Scope="perMachine" InstallerVersion="500">
 
     <MajorUpgrade DowngradeErrorMessage="A newer version of BackMaster is already installed." />
+
+    <!--
+      Keep BackMaster out of Settings > Apps and Programs and Features, so a student who is a
+      local administrator does not find a one-click Uninstall. The administrator uninstalls
+      with scripts\Remove-BackMaster.ps1 or "msiexec /x BackMaster.msi" instead; both still
+      work, because the uninstall runs as SYSTEM.
+    -->
+    <Property Id="ARPSYSTEMCOMPONENT" Value="1" />
     <MediaTemplate EmbedCab="yes" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
@@ -24,14 +32,18 @@
       <ComponentRef Id="BrowserDnsPolicies" />
     </Feature>
 
-    <!-- The enforcement service: LocalSystem, automatic start, restarted if it crashes. -->
+    <!--
+      The enforcement service: LocalSystem, automatic start, restarted 2 seconds after it
+      crashes or is killed. On every start the service also locks its own controls so that
+      only SYSTEM can stop, pause, reconfigure or delete it (see ServiceLock.cs).
+    -->
     <Component Id="ServiceExe" Directory="INSTALLFOLDER">
       <File Id="ServiceExe" Source="$(var.PublishDir)\BackMaster.Service.exe" KeyPath="yes" />
       <ServiceInstall Id="BackMasterService" Name="BackMaster" DisplayName="BackMaster Classroom Service"
                       Description="Blocks AI assistants and other configured websites during scheduled lessons."
                       Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem" Vital="yes">
         <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
-                            ThirdFailureActionType="restart" RestartServiceDelayInSeconds="10" ResetPeriodInDays="1" />
+                            ThirdFailureActionType="restart" RestartServiceDelayInSeconds="2" ResetPeriodInDays="1" />
       </ServiceInstall>
       <ServiceControl Id="BackMasterServiceControl" Name="BackMaster" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
     </Component>

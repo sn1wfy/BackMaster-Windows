@@ -85,6 +85,7 @@ public sealed class EnforcementWorker : BackgroundService
             else Directory.CreateDirectory(paths.PrivateDir);
 
             if (_options.Harden) ProtectInstallDirectory();
+            if (_options.Harden) LockServiceControls();
 
             if (!File.Exists(paths.PolicyFile))
             {
@@ -143,6 +144,18 @@ public sealed class EnforcementWorker : BackgroundService
         {
             _log.LogWarning(e, "Could not protect {InstallDir} from deletion.", installDir);
         }
+    }
+
+    /// <summary>
+    /// Leaves stopping, disabling and deleting the service to SYSTEM alone (see
+    /// <see cref="ServiceLock"/>). Reapplied on every start. Only when running as the
+    /// installed service, so a console test run never touches the real service.
+    /// </summary>
+    private void LockServiceControls()
+    {
+        if (!SecureFiles.RunningAsSystem) return;
+        if (ServiceLock.Apply(ServiceLock.ServiceName) is { } error)
+            _log.LogWarning("Could not lock the service controls: {Error}", error);
     }
 
     private void RunOnce(DateTimeOffset now)
