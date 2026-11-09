@@ -116,8 +116,17 @@ else {
 }
 
 Step "Program files"
+# The service locks this folder like a system file: owned by TrustedInstaller, with
+# Administrators cut to read-only. The service was stopped above, so it will not reassert
+# it; take ownership and reset the ACL first, or the Remove-Item below is denied.
 $programDir = Join-Path $env:ProgramFiles "BackMaster"
-if (Test-Path $programDir) { Act "delete $programDir" { Remove-Item $programDir -Recurse -Force } } else { Write-Host "    not present" }
+if (Test-Path $programDir) {
+    Act "take ownership and delete $programDir" {
+        takeown.exe /f $programDir /r /d y | Out-Null
+        icacls.exe $programDir /reset /t /q | Out-Null
+        Remove-Item $programDir -Recurse -Force
+    }
+} else { Write-Host "    not present" }
 
 Write-Host ""
 Write-Host $(if ($DryRun) { "Dry run finished; nothing was changed." } else { "Done. Restart the browsers (chrome://policy should no longer list DnsOverHttpsMode)." }) -ForegroundColor Green

@@ -21,6 +21,18 @@ internal static class Program
         {
             if (!Elevation.IsElevated)
                 return Elevation.RunSelfElevated(new[] { "--admin" }) ?? 1;
+
+            // Elevation alone is not proof of authorisation: in a classroom the students are
+            // local administrators, so the Start-menu shortcut must still demand the phrase,
+            // exactly like the tray does. The service verifies it; we fail closed if the
+            // service is unreachable (otherwise stopping it would reopen this door), and only
+            // let an unconfigured machine through so the first phrase can ever be set.
+            var client = new PipeClient();
+            using var gate = new PhraseDialog(client, allowFirstTimeSetup: true);
+            gate.ShowDialog();
+            if (!gate.Unlocked)
+                return 0;
+
             Application.Run(new SettingsForm(DataPaths.Default, Messages.Load()));
             return 0;
         }

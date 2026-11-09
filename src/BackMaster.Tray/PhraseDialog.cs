@@ -10,15 +10,22 @@ namespace BackMaster.Tray;
 internal sealed class PhraseDialog : Form
 {
     private readonly PipeClient _client;
+    private readonly bool _allowFirstTimeSetup;
     private readonly TextBox _phrase;
     private readonly Label _message;
     private readonly Button _ok;
 
     public bool Unlocked { get; private set; }
 
-    public PhraseDialog(PipeClient client)
+    /// <param name="allowFirstTimeSetup">
+    /// When true, a service reply of <see cref="UnlockResult.NotConfigured"/> opens the
+    /// settings instead of dead-ending, so an administrator can set the very first phrase.
+    /// Only the elevated Start-menu path passes this; the student tray never does.
+    /// </param>
+    public PhraseDialog(PipeClient client, bool allowFirstTimeSetup = false)
     {
         _client = client;
+        _allowFirstTimeSetup = allowFirstTimeSetup;
 
         Text = "BackMaster";
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -77,6 +84,13 @@ internal sealed class PhraseDialog : Form
                 _message.Text = $"Твърде много грешни опити. Опитайте отново след {response.RetryAfterSeconds} сек.";
                 break;
             case UnlockResult.NotConfigured:
+                if (_allowFirstTimeSetup)
+                {
+                    // First run: no phrase exists yet, so let the elevated administrator in to set one.
+                    Unlocked = true;
+                    Close();
+                    return;
+                }
                 _message.Text = "Не е зададена фраза. Администраторът трябва да отвори „BackMaster Settings (Administrator)“ от менюто Старт и да зададе фраза.";
                 break;
             default:

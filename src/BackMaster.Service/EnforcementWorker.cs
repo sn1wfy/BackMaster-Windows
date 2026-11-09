@@ -80,6 +80,8 @@ public sealed class EnforcementWorker : BackgroundService
             if (_options.Harden) SecureFiles.EnsureDataDirectories(paths);
             else Directory.CreateDirectory(paths.PrivateDir);
 
+            if (_options.Harden) ProtectInstallDirectory();
+
             if (!File.Exists(paths.PolicyFile))
             {
                 string json = File.Exists(DataPaths.ShippedDefaultPolicy)
@@ -94,6 +96,33 @@ public sealed class EnforcementWorker : BackgroundService
         catch (Exception e)
         {
             _log.LogError(e, "Could not prepare {DataDir}; using the built-in default policy.", paths.DataDir);
+        }
+    }
+
+    /// <summary>
+    /// Locks the program's own install folder the way Windows locks its system files:
+    /// owned by TrustedInstaller, with Administrators cut to read and execute, so a student
+    /// cannot drag <c>C:\Program Files\BackMaster</c> to the Recycle Bin even as a local
+    /// administrator. Reapplied every start, so a cleared ACL does not last. Confined to a
+    /// real per-machine install under Program Files, so running the service from a build
+    /// output never locks a developer's bin folder. SYSTEM keeps full control, so uninstall
+    /// and upgrade still work.
+    /// </summary>
+    private void ProtectInstallDirectory()
+    {
+        if (!Elevation.IsElevated) return;
+        string installDir = AppContext.BaseDirectory;
+        string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (programFiles.Length == 0 ||
+            !installDir.StartsWith(programFiles, StringComparison.OrdinalIgnoreCase))
+            return;
+        try
+        {
+            SecureFiles.LockInstallDirectory(installDir);
+        }
+        catch (Exception e)
+        {
+            _log.LogWarning(e, "Could not protect {InstallDir} from deletion.", installDir);
         }
     }
 

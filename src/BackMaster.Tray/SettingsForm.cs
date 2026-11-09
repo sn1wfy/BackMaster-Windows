@@ -10,9 +10,10 @@ using BackMaster.Platform;
 namespace BackMaster.Tray;
 
 /// <summary>
-/// The administrator's settings. Opening it needs the phrase (or an elevated start from
-/// the Start menu); saving always needs Windows administrator approval, because the files
-/// it writes are protected. The window itself never changes the machine.
+/// The administrator's settings. Opening it needs the phrase on both paths — the tray and
+/// the elevated Start-menu shortcut alike; saving always needs Windows administrator
+/// approval, because the files it writes are protected. The window itself never changes
+/// the machine.
 /// </summary>
 internal sealed class SettingsForm : Form
 {

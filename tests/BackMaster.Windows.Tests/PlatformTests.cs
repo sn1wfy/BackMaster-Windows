@@ -131,6 +131,41 @@ public class SecureFilesTests
             r.IdentityReference.Equals(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null)) ||
             r.IdentityReference.Equals(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null))));
     }
+
+    [Fact]
+    public void Delete_denial_denies_only_delete_and_only_to_users()
+    {
+        var rule = SecureFiles.BuildDeleteDenial();
+        Assert.Equal(AccessControlType.Deny, rule.AccessControlType);
+        Assert.Equal(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), rule.IdentityReference);
+        // Delete + delete-child are denied, and nothing that would stop the program running.
+        Assert.Equal(FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles, rule.FileSystemRights);
+        Assert.Equal(InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, rule.InheritanceFlags);
+    }
+
+    [Fact]
+    public void Install_lock_lets_administrators_read_but_not_delete()
+    {
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var trustedInstaller = new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+
+        var acl = SecureFiles.BuildInstallLockSecurity();
+        Assert.True(acl.AreAccessRulesProtected);
+        var rules = acl.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().ToList();
+
+        // Administrators may read and run, but hold no Delete or Change-Permissions right.
+        var admin = Assert.Single(rules, r => r.IdentityReference.Equals(administrators) && r.AccessControlType == AccessControlType.Allow);
+        Assert.Equal(FileSystemRights.ReadAndExecute, admin.FileSystemRights & ~FileSystemRights.Synchronize);
+        Assert.Equal((FileSystemRights)0, admin.FileSystemRights & (FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions));
+
+        // SYSTEM and TrustedInstaller keep full control, so the service and the uninstaller still work.
+        Assert.Contains(rules, r => r.IdentityReference.Equals(system) && r.FileSystemRights == FileSystemRights.FullControl);
+        Assert.Contains(rules, r => r.IdentityReference.Equals(trustedInstaller) && r.FileSystemRights == FileSystemRights.FullControl);
+
+        // And an explicit Deny on delete for Users reinforces it.
+        Assert.Contains(rules, r => r.IdentityReference.Equals(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null)) && r.AccessControlType == AccessControlType.Deny);
+    }
 }
 
 public class PipeTests
