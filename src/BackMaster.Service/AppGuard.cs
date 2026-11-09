@@ -5,8 +5,8 @@ using BackMaster.Core.Filtering;
 namespace BackMaster.Service;
 
 /// <summary>
-/// Closes blocked programs — games, their launchers, and the virtual-machine software
-/// students use to escape the block — the moment they appear. The list comes from
+/// Closes blocked programs — games and their launchers — the moment they appear.
+/// Virtual-machine software is deliberately not on the default list. The list comes from
 /// policy.json and, unlike the website block, applies at all times except AlwaysOff mode,
 /// so a student cannot simply wait for the lesson to end. Running as LocalSystem, it can end
 /// a program started by any signed-in user; a fixed set of critical Windows processes is

@@ -66,7 +66,7 @@ public sealed record AccessSection(string Hotkey)
 /// <summary>
 /// Programs the service terminates on sight. Unlike the website block, this is not tied to
 /// the timetable: a listed program is closed whenever enforcement is not turned off
-/// (AlwaysOff), because games and virtual machines have no place on a school PC at any hour.
+/// (AlwaysOff), because games have no place on a school PC at any hour.
 /// </summary>
 /// <param name="BlockedProcesses">
 /// Process image names, without the ".exe" and without a path; matching ignores case, and a

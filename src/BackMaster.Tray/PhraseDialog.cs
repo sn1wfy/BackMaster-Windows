@@ -49,6 +49,17 @@ internal sealed class PhraseDialog : Form
 
         var layout = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, Dock = DockStyle.Fill };
         layout.Controls.Add(new Label { Text = "Въведете фразата за достъп:", AutoSize = true, Margin = new Padding(0, 0, 0, 6) });
+        if (allowFirstTimeSetup)
+        {
+            layout.Controls.Add(new Label
+            {
+                Text = "Първоначална настройка: ако още няма фраза, оставете полето празно и натиснете „Отвори“.",
+                AutoSize = true,
+                MaximumSize = new Size(320, 0),
+                ForeColor = SystemColors.GrayText,
+                Margin = new Padding(0, 0, 0, 6),
+            });
+        }
         _phrase = new TextBox { UseSystemPasswordChar = true, Width = 320, MaxLength = 256 };
         layout.Controls.Add(_phrase);
         _message = new Label { AutoSize = true, ForeColor = Color.Firebrick, MaximumSize = new Size(320, 0), Margin = new Padding(0, 6, 0, 6) };
@@ -70,7 +81,8 @@ internal sealed class PhraseDialog : Form
     private async Task TryUnlockAsync()
     {
         string phrase = _phrase.Text;
-        if (phrase.Length == 0) return;
+        // An empty box is only meaningful for first-time setup, where there is no phrase yet.
+        if (phrase.Length == 0 && !_allowFirstTimeSetup) return;
 
         _ok.Enabled = _phrase.Enabled = false;
         _message.ForeColor = SystemColors.GrayText;

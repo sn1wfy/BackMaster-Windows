@@ -164,7 +164,7 @@ internal sealed class SettingsForm : Form
     private TabPage AppsTab()
     {
         var grid = Grid(2);
-        grid.Controls.Add(Hint("По едно име на програма на ред, без пътя (например steam, Minecraft, VirtualBox). " +
+        grid.Controls.Add(Hint("По едно име на програма на ред, без пътя (например steam, Minecraft, RobloxPlayerBeta). " +
             "Може да се ползва * (например *BeachBuggy*). Програмите се затварят веднага и по всяко време, " +
             "освен когато режимът е „Изключено“. Критични системни процеси на Windows никога не се затварят."), 0, 0);
         grid.SetColumnSpan(grid.GetControlFromPosition(0, 0)!, 2);

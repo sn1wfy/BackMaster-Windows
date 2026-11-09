@@ -89,6 +89,11 @@ public sealed class RequestHandler
         if (!PhraseVerifier.IsWellFormed(verifier))
             return new ServiceResponse(false, Unlock: _phraseWasSet() ? UnlockResult.Tampered : UnlockResult.NotConfigured);
 
+        // An empty phrase (pressing "Отвори" on an empty box to start first-time setup on a
+        // PC that already has one) is not a guess, so it does not count toward the lockout.
+        if (string.IsNullOrWhiteSpace(phrase))
+            return new ServiceResponse(false, Unlock: UnlockResult.Rejected);
+
         if (PhraseVerifier.Verify(phrase, verifier))
         {
             _throttle.RecordSuccess();

@@ -45,7 +45,7 @@ public static class PolicyLoader
                 : new FilteringSection(p.Filtering.AiDomains ?? Array.Empty<string>(), p.Filtering.BlockedDomains ?? Array.Empty<string>()),
             Access = p.Access ?? AccessSection.Default,
             // A policy.json written before app blocking existed has no "apps" section; fall back
-            // to the default game/VM list so upgraded machines are protected without re-editing.
+            // to the default games list so upgraded machines are protected without re-editing.
             // An administrator who wants nothing blocked saves an explicit empty list instead.
             Apps = p.Apps is null ? AppSection.Default : new AppSection(p.Apps.BlockedProcesses ?? Array.Empty<string>()),
         };

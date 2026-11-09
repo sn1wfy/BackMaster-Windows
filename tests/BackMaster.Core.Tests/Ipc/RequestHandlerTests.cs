@@ -55,6 +55,22 @@ public class RequestHandlerTests
         Assert.True(h.Handle(new ServiceRequest(Commands.Unlock, "отвори настройките")).Ok);
     }
 
+    [Fact]
+    public void An_empty_phrase_is_refused_without_counting_toward_the_lockout()
+    {
+        var h = Handler(throttle: new AttemptThrottle(1, TimeSpan.FromSeconds(30)));
+        for (int i = 0; i < 5; i++)
+            Assert.Equal(UnlockResult.Rejected, h.Handle(new ServiceRequest(Commands.Unlock, "")).Unlock);
+        Assert.Equal(UnlockResult.Accepted, h.Handle(new ServiceRequest(Commands.Unlock, "отвори настройките")).Unlock);
+    }
+
+    [Fact]
+    public void An_empty_phrase_starts_first_time_setup_on_a_fresh_pc()
+    {
+        var h = Handler(verifier: "");
+        Assert.Equal(UnlockResult.NotConfigured, h.Handle(new ServiceRequest(Commands.Unlock, "")).Unlock);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("plaintext-in-the-file")]
