@@ -52,13 +52,21 @@ public class ProcessBlockListTests
     }
 
     [Fact]
-    public void Default_policy_blocks_the_named_games_and_vms()
+    public void Default_policy_blocks_the_named_games()
     {
         var list = ProcessBlockList.From(ClassroomPolicy.Default);
         Assert.True(list.Blocks("steam"));
         Assert.True(list.Blocks("EpicGamesLauncher"));
         Assert.True(list.Blocks("Minecraft.Windows"));
-        Assert.True(list.Blocks("VirtualBox"));
-        Assert.True(list.Blocks("VBoxHeadless"));
+        Assert.True(list.Blocks("RobloxPlayerBeta"));
+    }
+
+    [Fact]
+    public void Default_policy_leaves_virtual_machines_alone()
+    {
+        var list = ProcessBlockList.From(ClassroomPolicy.Default);
+        Assert.False(list.Blocks("VirtualBox"));
+        Assert.False(list.Blocks("VBoxHeadless"));
+        Assert.False(list.Blocks("vmware"));
     }
 }

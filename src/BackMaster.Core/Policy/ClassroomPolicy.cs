@@ -88,9 +88,5 @@ public sealed record AppSection(IReadOnlyList<string> BlockedProcesses)
         "RobloxPlayerBeta", "RobloxPlayerLauncher",
         // Beach Buggy Racing (Microsoft Store). Confirm the exact process name on the PC.
         "*BeachBuggy*",
-        // Virtual machines, which students use to escape the block entirely. Remove these if
-        // a VM is part of your lessons.
-        "VirtualBox", "VirtualBoxVM", "VBoxHeadless", "VBoxSVC", "VBoxManage",
-        "vmware", "vmware-vmx", "vmplayer", "vmware-tray", "qemu-system*",
     });
 }
