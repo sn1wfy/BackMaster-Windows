@@ -8,10 +8,38 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of BackMaster is already installed." />
 
     <!--
+      Uninstall password. A student is a local administrator, so "msiexec /x" would normally
+      remove BackMaster. This refuses to uninstall unless the service has written
+      HKLM\SOFTWARE\BackMaster\Guard\AllowUninstall = 1, which it does only for 15 minutes after
+      the teacher unlocks removal with the phrase (BackMaster Settings > Достъп > "Разреши
+      премахване", or Remove-BackMaster.ps1). The key is owned by SYSTEM, Administrators can
+      only read it, and the service resets any 1 it did not write itself within a second.
+      Upgrades (RemoveExistingProducts sets UPGRADINGPRODUCTCODE) are not blocked, so a newer
+      MSI always installs over this one.
+
+      SetBMAllowUninstall forces the property to 0 before AppSearch reads the registry, so
+      "msiexec /x ... BMALLOWUNINSTALL=#1" on the command line cannot stand in for the value.
+      (The service also keeps the value present as 0, so AppSearch always overrides it.)
+
+      It is a password, not a wall: see docs/check-in-and-reinstall.md, "The honest limits".
+    -->
+    <Property Id="BMALLOWUNINSTALL">
+      <RegistrySearch Id="BMAllowUninstallSearch" Root="HKLM" Key="SOFTWARE\BackMaster\Guard"
+                      Name="AllowUninstall" Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty Id="BMALLOWUNINSTALL" Action="SetBMAllowUninstall" Value="0" Before="AppSearch" Sequence="both" />
+    <CustomAction Id="BlockManualUninstall"
+                  Error="BackMaster will not uninstall without the teacher phrase. Open &quot;BackMaster Settings (Administrator)&quot; from the Start menu, enter the phrase, then on the last tab press the removal button. That allows removal for 15 minutes and can start it for you." />
+    <InstallExecuteSequence>
+      <Custom Action="BlockManualUninstall" After="InstallInitialize"
+              Condition="(REMOVE=&quot;ALL&quot;) AND (NOT UPGRADINGPRODUCTCODE) AND (BMALLOWUNINSTALL &lt;&gt; &quot;#1&quot;)" />
+    </InstallExecuteSequence>
+
+    <!--
       Keep BackMaster out of Settings > Apps and Programs and Features, so a student who is a
-      local administrator does not find a one-click Uninstall. The administrator uninstalls
-      with scripts\Remove-BackMaster.ps1 or "msiexec /x BackMaster.msi" instead; both still
-      work, because the uninstall runs as SYSTEM.
+      local administrator does not find a one-click Uninstall. The teacher uninstalls from
+      BackMaster Settings ("Разреши премахване") or with scripts\Remove-BackMaster.ps1; both
+      ask for the phrase first (see the uninstall password above).
     -->
     <Property Id="ARPSYSTEMCOMPONENT" Value="1" />
     <MediaTemplate EmbedCab="yes" />

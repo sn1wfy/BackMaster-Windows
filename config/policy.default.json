@@ -11,8 +11,9 @@
     ]
   },
   "filtering": {
-    "_comment": "Blocked through the hosts file during lessons. Each domain is also blocked with www. in front; other subdomains must be listed separately.",
+    "_comment": "Blocked through the hosts file during lessons. Each domain is also blocked with www. in front; other subdomains must be listed separately. An entry written as a suffix rule (\"*.ai\" or \".ai\") blocks EVERY host ending that way: the service watches DNS lookups and sinkholes each matching host the first time it is seen (the hosts file has no wildcards). Use suffix rules sparingly - \"*.ai\" also blocks non-AI sites that happen to use the .ai domain.",
     "aiDomains": [
+      "*.ai",
       "chatgpt.com", "chat.openai.com", "openai.com", "oaistatic.com", "oaiusercontent.com",
       "gemini.google.com", "bard.google.com", "aistudio.google.com",
       "claude.ai", "anthropic.com",
@@ -25,6 +26,12 @@
       "poki.com", "crazygames.com", "y8.com", "friv.com", "miniclip.com", "coolmathgames.com",
       "roblox.com", "slither.io", "agar.io", "krunker.io"
     ]
+  },
+  "reporting": {
+    "_comment": "Check-in. When enabled the service POSTs this PC's name and enforcement status (nothing about the signed-in user) to url every intervalSeconds, so a PC where BackMaster was stopped or removed stops reporting and shows as missing on the teacher's check-in server (server/checkin_server.py). Leave enabled false to turn it off.",
+    "enabled": false,
+    "url": "http://CHANGE-ME-teacher-pc:8080/checkin",
+    "intervalSeconds": 60
   },
   "access": {
     "_comment": "Global shortcut that opens the phrase dialog for the settings window. The phrase itself is stored only as a hash, in a separate file that only the BackMaster service can read.",

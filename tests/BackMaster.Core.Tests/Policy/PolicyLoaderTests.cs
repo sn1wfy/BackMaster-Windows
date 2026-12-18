@@ -48,6 +48,37 @@ public class PolicyLoaderTests
     }
 
     [Fact]
+    public void A_policy_without_reporting_defaults_to_reporting_off()
+    {
+        var p = PolicyLoader.Parse("""
+            { "schemaVersion": 1,
+              "schedule": { "mode": "Scheduled", "timeZone": "Europe/Sofia",
+                            "periods": [ { "day": "Wednesday", "start": "11:00", "end": "12:30" } ] } }
+            """);
+        Assert.NotNull(p.Reporting);
+        Assert.False(p.Reporting!.Enabled);
+    }
+
+    [Fact]
+    public void Enabled_reporting_needs_an_http_url()
+    {
+        var bad = ClassroomPolicy.Default with { Reporting = new ReportingSection(true, "not a url", 60) };
+        var ex = Assert.Throws<InvalidDataException>(() => PolicyLoader.Validate(bad));
+        Assert.Contains("reporting url", ex.Message);
+
+        var ok = ClassroomPolicy.Default with { Reporting = new ReportingSection(true, "http://teacher-pc:8080/checkin", 5) };
+        PolicyLoader.Validate(ok); // does not throw
+        Assert.Equal(15, ok.Reporting!.EffectiveInterval); // clamped up from 5
+    }
+
+    [Fact]
+    public void Disabled_reporting_ignores_an_empty_url()
+    {
+        var p = ClassroomPolicy.Default with { Reporting = new ReportingSection(false, "", 60) };
+        PolicyLoader.Validate(p); // does not throw
+    }
+
+    [Fact]
     public void Serialize_then_parse_round_trips()
     {
         var original = ClassroomPolicy.Default with

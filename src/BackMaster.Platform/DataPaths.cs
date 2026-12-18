@@ -18,6 +18,15 @@ public sealed record DataPaths(string DataDir, string HostsFile)
 
     public string VerifierFile => Path.Combine(PrivateDir, "unlock.verifier");
 
+    /// <summary>
+    /// The service's own copy of the last saved policy. policy.json is restored from it when
+    /// it is deleted or changed by anyone else (see <see cref="PolicyGuard"/>).
+    /// </summary>
+    public string PolicyBackupFile => Path.Combine(PrivateDir, "policy.backup.json");
+
+    /// <summary>Hosts learned at runtime from suffix rules (e.g. "*.ai"), so they survive a restart.</summary>
+    public string LearnedDomainsFile => Path.Combine(PrivateDir, "learned-domains.txt");
+
     /// <summary>The default policy shipped next to the executables.</summary>
     public static string ShippedDefaultPolicy => Path.Combine(AppContext.BaseDirectory, "config", "policy.default.json");
 }

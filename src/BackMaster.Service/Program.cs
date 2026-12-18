@@ -28,10 +28,15 @@ builder.Services.AddSingleton(new AttemptFeed());
 builder.Services.AddSingleton(options.Harden
     ? PhraseMarker.InRegistry()
     : PhraseMarker.InFile(Path.Combine(options.Paths.DataDir, "phrase-was-set")));
+// Holds policy.json open so it cannot be deleted, and restores it if it is changed anyway.
+builder.Services.AddSingleton(_ => new PolicyGuard(options.Paths, options.Harden));
 builder.Services.AddHostedService<EnforcementWorker>();
 builder.Services.AddHostedService<PipeWorker>();
 builder.Services.AddHostedService<DnsWatcher>();
 builder.Services.AddHostedService<AppGuard>();
+builder.Services.AddHostedService<HeartbeatWorker>();
+// Keeps the MSI's "uninstall allowed" flag at 0 unless the phrase opened a window.
+builder.Services.AddHostedService<UninstallGuard>();
 
 builder.Build().Run();
 

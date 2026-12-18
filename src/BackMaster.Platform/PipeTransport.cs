@@ -202,6 +202,10 @@ public sealed partial class PipeClient
     public Task<ServiceResponse?> SaveAsync(string? token, string policyJson, string? verifier, CancellationToken cancel = default) =>
         SendAsync(new ServiceRequest(Commands.Save, Token: token, PolicyJson: policyJson, Verifier: verifier), TimeSpan.FromSeconds(20), cancel);
 
+    /// <summary>Authorise one uninstall; needs a token from <see cref="UnlockAsync"/>.</summary>
+    public Task<ServiceResponse?> AllowUninstallAsync(string token, CancellationToken cancel = default) =>
+        SendAsync(new ServiceRequest(Commands.AllowUninstall, Token: token), TimeSpan.FromSeconds(10), cancel);
+
     private static bool ServerIsService(NamedPipeClientStream pipe) =>
         GetNamedPipeServerSessionId(pipe.SafePipeHandle.DangerousGetHandle(), out uint session) && session == 0;
 

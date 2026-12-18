@@ -25,6 +25,7 @@ public sealed class RequestHandler
     private readonly AttemptFeed? _attempts;
     private readonly Func<bool> _phraseWasSet;
     private readonly Action<ClassroomPolicy, string?>? _save;
+    private readonly Action? _allowUninstall;
 
     private readonly object _tokenGate = new();
     private readonly Dictionary<string, DateTimeOffset> _tokens = new(StringComparer.Ordinal);
@@ -38,7 +39,8 @@ public sealed class RequestHandler
     /// <param name="save">Writes an already validated policy and, when not null, a new verifier. Throws on failure.</param>
     public RequestHandler(Func<ServiceStatus> status, Func<string?> loadVerifier, AttemptThrottle throttle,
                           Func<DateTimeOffset>? clock = null, AttemptFeed? attempts = null,
-                          Func<bool>? phraseWasSet = null, Action<ClassroomPolicy, string?>? save = null)
+                          Func<bool>? phraseWasSet = null, Action<ClassroomPolicy, string?>? save = null,
+                          Action? allowUninstall = null)
     {
         _attempts = attempts;
         _status = status ?? throw new ArgumentNullException(nameof(status));
@@ -47,6 +49,7 @@ public sealed class RequestHandler
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         _phraseWasSet = phraseWasSet ?? (() => false);
         _save = save;
+        _allowUninstall = allowUninstall;
     }
 
     public string HandleLine(string line) => HandleLine(line, PipeCaller.Unknown);
@@ -64,6 +67,7 @@ public sealed class RequestHandler
         Commands.Status => Status(request.After),
         Commands.Unlock => Unlock(request.Phrase),
         Commands.Save => Save(request, caller ?? PipeCaller.Unknown),
+        Commands.AllowUninstall => AllowUninstall(request),
         _ => new ServiceResponse(false, $"Unknown command '{request.Command}'."),
     };
 
@@ -149,6 +153,28 @@ public sealed class RequestHandler
         // A new phrase ends every other unlocked session.
         if (request.Verifier is not null) RevokeTokensExcept(hasToken ? request.Token : null);
         return new ServiceResponse(true, Save: SaveResult.Saved);
+    }
+
+    /// <summary>
+    /// Writes the "uninstall is allowed" flag the MSI checks, but only for a caller holding a
+    /// valid unlock token. A student-administrator has no token (they do not know the phrase),
+    /// so a bare "msiexec /x" stays blocked.
+    /// </summary>
+    private ServiceResponse AllowUninstall(ServiceRequest request)
+    {
+        if (_allowUninstall is null) return new ServiceResponse(false, "Uninstall authorisation is not available here.");
+        var now = _clock();
+        bool hasToken = request.Token is { Length: > 0 } token && UseToken(token, now);
+        if (!hasToken) return new ServiceResponse(false, "Not authorised: unlock with the phrase first.");
+        try
+        {
+            _allowUninstall();
+        }
+        catch (Exception e)
+        {
+            return new ServiceResponse(false, e.Message);
+        }
+        return new ServiceResponse(true);
     }
 
     private static ServiceResponse Invalid(string why) => new(false, why, Save: SaveResult.Invalid);

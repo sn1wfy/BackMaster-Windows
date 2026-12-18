@@ -13,6 +13,12 @@ public sealed class EnforcementState
 
     private BlockMatcher _active = BlockMatcher.Empty;
     private ProcessBlockList _apps = ProcessBlockList.Empty;
+    private ReportingSection _reporting = ReportingSection.Default;
+
+    // Hosts discovered at runtime because they matched a suffix rule (e.g. "*.ai"). The hosts
+    // file cannot wildcard, so each one is learned when first looked up and then sinkholed.
+    private readonly HashSet<string> _learned = new(StringComparer.Ordinal);
+    private const int MaxLearned = 5000;
 
     public ServiceStatus Status
     {
@@ -35,6 +41,45 @@ public sealed class EnforcementState
         get { lock (_gate) return _apps; }
     }
 
+    /// <summary>The check-in configuration from the current policy.</summary>
+    public ReportingSection Reporting
+    {
+        get { lock (_gate) return _reporting; }
+    }
+
+    /// <summary>A snapshot of the hosts learned from suffix rules, to merge into the block.</summary>
+    public IReadOnlyCollection<string> LearnedDomains
+    {
+        get { lock (_gate) return _learned.ToArray(); }
+    }
+
+    /// <summary>
+    /// Records a host discovered through a suffix rule. Returns true only the first time a
+    /// host is seen, so the caller can rewrite the hosts file just once per new host.
+    /// </summary>
+    public bool Learn(string host)
+    {
+        lock (_gate)
+        {
+            if (_learned.Count >= MaxLearned || !_learned.Add(host)) return false;
+            return true;
+        }
+    }
+
+    /// <summary>Replaces the learned set, e.g. from the file loaded at startup.</summary>
+    public void SeedLearned(IEnumerable<string> hosts)
+    {
+        lock (_gate)
+        {
+            _learned.Clear();
+            foreach (var h in hosts)
+            {
+                if (_learned.Count >= MaxLearned) break;
+                _learned.Add(h);
+            }
+        }
+    }
+
     public void Update(ClassroomPolicy policy, ScheduleDecision decision, BlockMatcher matcher,
                        ProcessBlockList apps, int blockedCount, string? policyError)
     {
@@ -46,6 +91,7 @@ public sealed class EnforcementState
             _status = status;
             _active = decision.Enforce ? matcher : BlockMatcher.Empty;
             _apps = appsActive ? apps : ProcessBlockList.Empty;
+            _reporting = policy.Reporting ?? ReportingSection.Default;
         }
     }
 }

@@ -15,11 +15,18 @@ public sealed class EnforcementWorker : BackgroundService
 {
     private static readonly TimeSpan Tick = TimeSpan.FromSeconds(5);
 
+    // How often the folder, file and service locks are put back, so a student who takes
+    // ownership and loosens them does not keep that until the next restart.
+    private static readonly TimeSpan RelockEvery = TimeSpan.FromMinutes(1);
+
     private readonly ServiceOptions _options;
     private readonly EnforcementState _state;
     private readonly ILogger<EnforcementWorker> _log;
     private readonly HostsFileWriter _hosts;
     private readonly PhraseMarker _marker;
+    private readonly PolicyGuard _guard;
+    private DateTimeOffset _lastRelock;
+    private int _persistedLearnedCount = -1;
 
     private ClassroomPolicy _policy = ClassroomPolicy.Default;
     private ClassSchedule _schedule = PolicyLoader.ToSchedule(ClassroomPolicy.Default);
@@ -30,11 +37,13 @@ public sealed class EnforcementWorker : BackgroundService
     private string? _policyError;
     private bool? _lastEnforce;
 
-    public EnforcementWorker(ServiceOptions options, EnforcementState state, PhraseMarker marker, ILogger<EnforcementWorker> log)
+    public EnforcementWorker(ServiceOptions options, EnforcementState state, PhraseMarker marker, PolicyGuard guard,
+                             ILogger<EnforcementWorker> log)
     {
         _options = options;
         _state = state;
         _marker = marker;
+        _guard = guard;
         _log = log;
         _hosts = new HostsFileWriter(options.Paths.HostsFile);
     }
@@ -81,20 +90,12 @@ public sealed class EnforcementWorker : BackgroundService
         var paths = _options.Paths;
         try
         {
-            if (_options.Harden) SecureFiles.EnsureDataDirectories(paths);
+            if (_options.Harden) Relock();
             else Directory.CreateDirectory(paths.PrivateDir);
+            _lastRelock = DateTimeOffset.UtcNow;
 
-            if (_options.Harden) ProtectInstallDirectory();
-            if (_options.Harden) LockServiceControls();
-
-            if (!File.Exists(paths.PolicyFile))
-            {
-                string json = File.Exists(DataPaths.ShippedDefaultPolicy)
-                    ? File.ReadAllText(DataPaths.ShippedDefaultPolicy)
-                    : PolicyLoader.Serialize(ClassroomPolicy.Default);
-                SecureFiles.WriteAtomic(paths.PolicyFile, json);
-                _log.LogInformation("Created {Policy} from the default policy.", paths.PolicyFile);
-            }
+            GuardPolicyFile();
+            LoadLearnedDomains();
             if (PhraseVerifier.IsWellFormed(PolicyStore.ReadVerifier(paths)))
             {
                 // Record (and re-lock) the marker on every start, so upgraded machines get it
@@ -158,12 +159,85 @@ public sealed class EnforcementWorker : BackgroundService
             _log.LogWarning("Could not lock the service controls: {Error}", error);
     }
 
+    /// <summary>Puts back the data folder, install folder and service control locks.</summary>
+    private void Relock()
+    {
+        SecureFiles.EnsureDataDirectories(_options.Paths);
+        ProtectInstallDirectory();
+        LockServiceControls();
+    }
+
+    /// <summary>
+    /// Restores policy.json if it was deleted or changed behind the service's back, and keeps
+    /// it held open so that it cannot be. Runs before every reload, so a planted policy is
+    /// never loaded.
+    /// </summary>
+    private void GuardPolicyFile()
+    {
+        if (_guard.Repair() is not { } repair) return;
+        if (repair.Tampering) _log.LogWarning("{Repair}", repair.Message);
+        else _log.LogInformation("{Repair}", repair.Message);
+    }
+
+    /// <summary>Reads hosts learned on earlier runs, so a suffix rule keeps its block across restarts.</summary>
+    private void LoadLearnedDomains()
+    {
+        try
+        {
+            if (!File.Exists(_options.Paths.LearnedDomainsFile)) return;
+            var hosts = File.ReadAllLines(_options.Paths.LearnedDomainsFile)
+                .Select(l => l.Trim()).Where(l => l.Length > 0);
+            _state.SeedLearned(hosts);
+            _persistedLearnedCount = _state.LearnedDomains.Count;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _log.LogWarning(e, "Could not read the learned-domains file; starting with none.");
+        }
+    }
+
+    /// <summary>Writes the learned set back only when it has grown, so disk writes stay rare.</summary>
+    private void PersistLearnedIfChanged()
+    {
+        var learned = _state.LearnedDomains;
+        if (learned.Count == _persistedLearnedCount) return;
+        try
+        {
+            SecureFiles.WriteAtomic(_options.Paths.LearnedDomainsFile, string.Join("\n", learned.OrderBy(h => h, StringComparer.Ordinal)));
+            _persistedLearnedCount = learned.Count;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _log.LogDebug("Could not persist learned domains: {Error}", e.Message);
+        }
+    }
+
     private void RunOnce(DateTimeOffset now)
     {
+        if (_options.Harden && now - _lastRelock >= RelockEvery)
+        {
+            _lastRelock = now;
+            try
+            {
+                Relock();
+            }
+            catch (Exception e)
+            {
+                _log.LogWarning(e, "Could not put the BackMaster permission locks back.");
+            }
+        }
+        GuardPolicyFile();
         ReloadPolicyIfChanged();
         var decision = _schedule.Evaluate(now);
-        var wanted = decision.Enforce ? _domains : Array.Empty<string>();
+        // Suffix rules ("*.ai") are enforced by sinkholing each host the DnsWatcher has seen,
+        // merged in only while a suffix rule is actually in force.
+        IReadOnlyCollection<string> wanted = !decision.Enforce
+            ? Array.Empty<string>()
+            : _matcher.HasSuffixRules
+                ? _domains.Concat(_state.LearnedDomains).Distinct(StringComparer.Ordinal).ToArray()
+                : _domains;
         bool changed = _hosts.Apply(wanted);
+        PersistLearnedIfChanged();
 
         if (_lastEnforce != decision.Enforce)
         {

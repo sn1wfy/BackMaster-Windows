@@ -53,6 +53,7 @@ internal sealed class SettingsForm : Form
     private readonly TextBox _confirmPhrase = new() { UseSystemPasswordChar = true, Width = 260, MaxLength = 256 };
     private readonly Label _status = new() { AutoSize = true, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
     private readonly Button _save = new() { Text = "Запази…", AutoSize = true };
+    private readonly Button _allowRemoval = new() { Text = "Разреши премахване…", AutoSize = true };
 
     /// <param name="token">From the accepted unlock; saving without one is refused by the service.</param>
     /// <param name="setupMode">No phrase exists yet: the first save must set one.</param>
@@ -180,7 +181,9 @@ internal sealed class SettingsForm : Form
         _hotkey.KeyDown += CaptureHotkey;
         _hotkey.PreviewKeyDown += (_, e) => e.IsInputKey = true;
 
-        var grid = Grid(6);
+        _allowRemoval.Click += async (_, _) => await AllowRemovalAsync();
+
+        var grid = Grid(7);
         grid.Controls.Add(Caption("Клавишна комбинация:"), 0, 0);
         grid.Controls.Add(_hotkey, 1, 0);
         grid.Controls.Add(_hotkeyHint, 1, 1);
@@ -191,6 +194,10 @@ internal sealed class SettingsForm : Form
         grid.Controls.Add(Hint(_setupMode
             ? "Все още няма зададена фраза — задайте я тук. Без нея настройките не могат да бъдат записани."
             : "Оставете полетата празни, за да запазите сегашната фраза. Пази се само неин хеш (PBKDF2-SHA256), достъпен само за службата на BackMaster."), 1, 4);
+        grid.Controls.Add(Caption("Премахване:"), 0, 5);
+        grid.Controls.Add(_allowRemoval, 1, 5);
+        grid.Controls.Add(Hint("Без тази стъпка BackMaster не може да бъде деинсталиран (msiexec /x отказва). " +
+            "Бутонът разрешава премахването за 15 минути и може веднага да стартира деинсталирането."), 1, 6);
         return Page("Достъп", grid);
     }
 
@@ -344,6 +351,85 @@ internal sealed class SettingsForm : Form
         {
             _status.Text = failure;
         }
+    }
+
+    /// <summary>
+    /// Asks the service to open the 15-minute uninstall window (it checks this window's token,
+    /// which only the phrase earns), then offers to start the uninstall straight away.
+    /// </summary>
+    private async Task AllowRemovalAsync()
+    {
+        if (_token is null)
+        {
+            MessageBox.Show(this, "Първо задайте фраза и запазете настройките.", "BackMaster", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        if (MessageBox.Show(this,
+                "Това разрешава премахването на BackMaster от този компютър за следващите 15 минути.\n\nПродължаване?",
+                "Премахване на BackMaster", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+
+        _allowRemoval.Enabled = false;
+        UseWaitCursor = true;
+        string? failure;
+        try
+        {
+            var response = await _client.AllowUninstallAsync(_token);
+            failure = response switch
+            {
+                null => "Службата на BackMaster не отговаря; премахването не е разрешено.",
+                { Ok: true } => null,
+                var r when r.Error?.StartsWith("Not authorised", StringComparison.Ordinal) == true =>
+                    "Сесията изтече. Затворете прозореца и отключете отново с фразата.",
+                var r => "Премахването не е разрешено: " + r.Error,
+            };
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            failure = e.Message;
+        }
+        finally
+        {
+            UseWaitCursor = false;
+            _allowRemoval.Enabled = true;
+        }
+
+        if (failure is not null)
+        {
+            _status.Text = failure;
+            MessageBox.Show(this, failure, "BackMaster", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        _status.Text = "Премахването е разрешено за 15 минути.";
+        string? code = InstalledProduct.FindProductCode();
+        if (code is null)
+        {
+            MessageBox.Show(this,
+                "Премахването е разрешено за следващите 15 минути, но инсталацията на BackMaster не беше открита. " +
+                "Деинсталирайте с файла, от който е инсталиран:\n\nmsiexec /x BackMaster.msi",
+                "BackMaster", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        var now = MessageBox.Show(this,
+            "Премахването е разрешено за следващите 15 минути.\n\nДа започне ли деинсталирането сега?\n\n" +
+            "(Ако изберете „Не“, деинсталирайте до 15 минути с командата:\n" + InstalledProduct.UninstallCommand(code) + ")",
+            "Премахване на BackMaster", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        if (now != DialogResult.Yes) return;
+
+        try
+        {
+            InstalledProduct.StartUninstall(code);
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            // UAC declined, or msiexec could not start; the window stays open for a retry.
+            _status.Text = "Деинсталирането не стартира: " + e.Message;
+            return;
+        }
+        // This process runs from the install folder too; leave so its files can be removed.
+        Application.Exit();
     }
 
     private async Task ShowServiceStatusAsync()

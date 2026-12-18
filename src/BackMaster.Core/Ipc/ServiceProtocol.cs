@@ -47,6 +47,9 @@ public static class Commands
     public const string Status = "status";
     public const string Unlock = "unlock";
     public const string Save = "save";
+
+    /// <summary>Authorise a one-time uninstall; needs a token from an accepted unlock.</summary>
+    public const string AllowUninstall = "allow-uninstall";
 }
 
 /// <param name="After">For status: also return blocked attempts newer than this cursor.</param>

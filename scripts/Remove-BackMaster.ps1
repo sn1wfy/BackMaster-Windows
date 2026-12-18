@@ -16,13 +16,15 @@
   writable only by SYSTEM (students are local administrators, so Administrators get read
   access only). The steps that remove them therefore run as SYSTEM through a one-off
   scheduled task, which also works on any Windows display language. BackMaster does not
-  appear in Settings > Apps; this script (or "msiexec /x BackMaster.msi") uninstalls it.
+  appear in Settings > Apps. This script, or BackMaster Settings > "Разреши премахване", uninstalls
+  it; both ask for the teacher phrase, and a bare "msiexec /x" is refused without it.
 
   Every step is safe to repeat. The hosts file is backed up before it is changed.
 #>
 param(
     [switch]$KeepData,
     [switch]$ResetPhrase,
+    [string]$Phrase,
     [switch]$DryRun
 )
 
@@ -70,6 +72,49 @@ if (-not $elevated -and -not $DryRun) {
     exit 1
 }
 
+# One request/reply over the service's named pipe (newline-delimited JSON; the server closes
+# after each). Returns the parsed reply, or $null if the service is not reachable.
+function Send-ServiceRequest([hashtable]$request) {
+    try {
+        $pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'BackMaster.Service', [System.IO.Pipes.PipeDirection]::InOut)
+        $pipe.Connect(5000)
+        $writer = New-Object System.IO.StreamWriter($pipe); $writer.AutoFlush = $true
+        $reader = New-Object System.IO.StreamReader($pipe)
+        $writer.WriteLine(($request | ConvertTo-Json -Compress))
+        $line = $reader.ReadLine()
+        $pipe.Dispose()
+        if ($line) { return ($line | ConvertFrom-Json) }
+    } catch { }
+    return $null
+}
+
+# The destructive steps below remove BackMaster completely, so - like the installer's own
+# uninstall - they are gated on the teacher phrase. This asks the running service to verify it
+# and open the uninstall window; a student who downloads this script cannot get past here
+# without the phrase. (-DryRun and -ResetPhrase do not reach this.)
+function Request-Authorization {
+    if ($DryRun) { return $true }
+    $probe = Send-ServiceRequest @{ command = "status" }
+    if ($null -eq $probe) {
+        Write-Host "The BackMaster service is not reachable, so removal cannot be authorised here." -ForegroundColor Yellow
+        Write-Host "Start the BackMaster service and rerun, or use -ResetPhrase if the phrase is lost." -ForegroundColor Yellow
+        return $false
+    }
+    $secret = if ($Phrase) { $Phrase } else { Read-Host "Enter the BackMaster teacher phrase to confirm removal" }
+    $unlock = Send-ServiceRequest @{ command = "unlock"; phrase = $secret }
+    if ($null -eq $unlock -or -not $unlock.ok -or -not $unlock.token) {
+        Write-Host "Phrase not accepted ($($unlock.unlock)); nothing was removed." -ForegroundColor Red
+        return $false
+    }
+    $allow = Send-ServiceRequest @{ command = "allow-uninstall"; token = $unlock.token }
+    if ($null -eq $allow -or -not $allow.ok) {
+        Write-Host "Could not authorise the uninstall; nothing was removed." -ForegroundColor Red
+        return $false
+    }
+    Write-Host "Phrase accepted; removal authorised." -ForegroundColor Green
+    return $true
+}
+
 if ($ResetPhrase) {
     Step "Unlock phrase"
     $verifier = Join-Path $DataDir "private\unlock.verifier"
@@ -80,6 +125,8 @@ if ($ResetPhrase) {
     Write-Host $(if ($DryRun) { "Dry run finished; nothing was changed." } else { "Done. Open `"BackMaster Settings (Administrator)`" from the Start menu to set a new phrase." }) -ForegroundColor Green
     exit 0
 }
+
+if (-not (Request-Authorization)) { exit 1 }
 
 Step "Tray"
 Get-Process BackMaster.Tray -ErrorAction SilentlyContinue | ForEach-Object {

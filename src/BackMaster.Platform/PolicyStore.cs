@@ -42,7 +42,11 @@ public static class PolicyStore
 
         if (harden) SecureFiles.EnsureDataDirectories(paths);
         else Directory.CreateDirectory(paths.PrivateDir);
-        SecureFiles.WriteAtomic(paths.PolicyFile, PolicyLoader.Serialize(change.Policy));
+        string json = PolicyLoader.Serialize(change.Policy);
+        // The copy first: if the service is stopped between the two writes, the next start
+        // restores policy.json from it instead of treating the new copy as tampered with.
+        SecureFiles.WriteAtomic(paths.PolicyBackupFile, json);
+        SecureFiles.WriteAtomic(paths.PolicyFile, json);
         if (change.Verifier is not null) SecureFiles.WriteAtomic(paths.VerifierFile, change.Verifier);
     }
 }

@@ -99,6 +99,129 @@ public class PolicyStoreTests : IDisposable
     }
 }
 
+public class PolicyGuardTests : IDisposable
+{
+    private readonly TempDir _dir = new();
+    private readonly PolicyGuard _guard;
+    private DataPaths Paths => new(_dir.Path, Path.Combine(_dir.Path, "hosts"));
+
+    public PolicyGuardTests() => _guard = new PolicyGuard(Paths, harden: false);
+
+    public void Dispose()
+    {
+        _guard.Dispose();
+        _dir.Dispose();
+    }
+
+    private static ClassroomPolicy Custom => ClassroomPolicy.Default with { Access = new AccessSection("Ctrl+Alt+F8") };
+
+    [Fact]
+    public void First_start_creates_the_policy_and_the_saved_copy()
+    {
+        var repair = _guard.Repair();
+        Assert.NotNull(repair);
+        Assert.False(repair!.Tampering);
+        Assert.True(File.Exists(Paths.PolicyFile));
+        Assert.Equal(File.ReadAllText(Paths.PolicyFile), File.ReadAllText(Paths.PolicyBackupFile));
+        Assert.Null(_guard.Repair());
+    }
+
+    [Fact]
+    public void A_guarded_policy_cannot_be_deleted_overwritten_or_renamed()
+    {
+        _guard.Save(new PolicyChange(Custom, null));
+        Assert.Throws<IOException>(() => File.Delete(Paths.PolicyFile));
+        Assert.Throws<IOException>(() => File.WriteAllText(Paths.PolicyFile, "{}"));
+        Assert.Throws<IOException>(() => File.Move(Paths.PolicyFile, Paths.PolicyFile + ".old"));
+        // Reading is still allowed, so the tray can show the settings.
+        Assert.Equal("Ctrl+Alt+F8", PolicyStore.LoadOrDefault(Paths).Access.Hotkey);
+    }
+
+    [Fact]
+    public void A_deleted_policy_is_restored_from_the_saved_copy()
+    {
+        _guard.Save(new PolicyChange(Custom, null));
+        _guard.Dispose(); // as if the service had been killed
+        File.Delete(Paths.PolicyFile);
+
+        var repair = _guard.Repair();
+        Assert.True(repair?.Tampering);
+        Assert.Equal("Ctrl+Alt+F8", PolicyStore.LoadOrDefault(Paths).Access.Hotkey);
+    }
+
+    [Fact]
+    public void A_planted_policy_is_replaced_by_the_saved_copy()
+    {
+        _guard.Save(new PolicyChange(Custom, null));
+        _guard.Dispose();
+        var planted = ClassroomPolicy.Default with { Schedule = ClassroomPolicy.Default.Schedule with { Mode = EnforcementMode.AlwaysOff } };
+        File.WriteAllText(Paths.PolicyFile, PolicyLoader.Serialize(planted));
+
+        Assert.True(_guard.Repair()?.Tampering);
+        var restored = PolicyStore.LoadOrDefault(Paths);
+        Assert.Equal(EnforcementMode.Scheduled, restored.Schedule.Mode);
+        Assert.Equal("Ctrl+Alt+F8", restored.Access.Hotkey);
+    }
+
+    [Fact]
+    public void An_existing_policy_is_adopted_on_upgrade()
+    {
+        Directory.CreateDirectory(Paths.DataDir);
+        File.WriteAllText(Paths.PolicyFile, PolicyLoader.Serialize(Custom));
+
+        Assert.Null(_guard.Repair());
+        Assert.Equal(File.ReadAllText(Paths.PolicyFile), File.ReadAllText(Paths.PolicyBackupFile));
+    }
+}
+
+public class UninstallWindowTests : IDisposable
+{
+    private readonly TempDir _dir = new();
+    private PhraseMarker Marker() => PhraseMarker.InFile(Path.Combine(_dir.Path, "phrase-was-set"));
+    private string Flag => Path.Combine(_dir.Path, "phrase-was-set.uninstall");
+    private static readonly DateTimeOffset T0 = new(2026, 12, 19, 9, 0, 0, TimeSpan.Zero);
+
+    public void Dispose() => _dir.Dispose();
+
+    [Fact]
+    public void Nothing_open_means_closed()
+    {
+        Assert.Equal(UninstallCheck.Closed, Marker().EnforceUninstallWindow(T0));
+        Assert.False(File.Exists(Flag));
+    }
+
+    [Fact]
+    public void An_authorised_window_stays_open_for_fifteen_minutes_then_closes()
+    {
+        var marker = Marker();
+        marker.AllowUninstall(T0);
+        Assert.True(File.Exists(Flag));
+        Assert.Equal(UninstallCheck.Open, marker.EnforceUninstallWindow(T0 + TimeSpan.FromMinutes(14)));
+        Assert.True(marker.UninstallWindowOpen(T0 + TimeSpan.FromMinutes(14)));
+
+        Assert.Equal(UninstallCheck.Expired, marker.EnforceUninstallWindow(T0 + TimeSpan.FromMinutes(16)));
+        Assert.False(File.Exists(Flag));
+        Assert.Equal(UninstallCheck.Closed, marker.EnforceUninstallWindow(T0 + TimeSpan.FromMinutes(17)));
+    }
+
+    [Fact]
+    public void A_flag_the_service_did_not_open_is_reset_as_forged()
+    {
+        File.WriteAllText(Flag, (T0 + TimeSpan.FromHours(1)).UtcTicks.ToString());
+        Assert.Equal(UninstallCheck.Forged, Marker().EnforceUninstallWindow(T0));
+        Assert.False(File.Exists(Flag));
+    }
+
+    [Fact]
+    public void A_restart_closes_a_window_opened_before_it()
+    {
+        Marker().AllowUninstall(T0);
+        var afterRestart = Marker(); // a new service instance has no window in memory
+        Assert.NotEqual(UninstallCheck.Open, afterRestart.EnforceUninstallWindow(T0 + TimeSpan.FromMinutes(1)));
+        Assert.False(File.Exists(Flag));
+    }
+}
+
 public class SecureFilesTests
 {
     [Fact]

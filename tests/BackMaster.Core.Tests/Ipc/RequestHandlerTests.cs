@@ -291,4 +291,27 @@ public class RequestHandlerTests
 
         Assert.Empty(h.Handle(new ServiceRequest(Commands.Status, After: 2)).Attempts!);
     }
+
+    [Fact]
+    public void Allow_uninstall_needs_a_valid_unlock_token()
+    {
+        int authorised = 0;
+        var h = new RequestHandler(() => SampleStatus, () => Verifier, new AttemptThrottle(), () => _now,
+            allowUninstall: () => authorised++);
+
+        // No token: refused, nothing authorised (a student has no phrase, so no token).
+        var denied = h.Handle(new ServiceRequest(Commands.AllowUninstall));
+        Assert.False(denied.Ok);
+        Assert.Equal(0, authorised);
+
+        // Unlock with the phrase, then authorise with the token it returns.
+        string token = h.Handle(new ServiceRequest(Commands.Unlock, "отвори настройките")).Token!;
+        var ok = h.Handle(new ServiceRequest(Commands.AllowUninstall, Token: token));
+        Assert.True(ok.Ok);
+        Assert.Equal(1, authorised);
+
+        // A made-up token is refused.
+        Assert.False(h.Handle(new ServiceRequest(Commands.AllowUninstall, Token: "deadbeef")).Ok);
+        Assert.Equal(1, authorised);
+    }
 }

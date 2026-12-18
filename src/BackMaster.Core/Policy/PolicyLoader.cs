@@ -48,6 +48,7 @@ public static class PolicyLoader
             // to the default games list so upgraded machines are protected without re-editing.
             // An administrator who wants nothing blocked saves an explicit empty list instead.
             Apps = p.Apps is null ? AppSection.Default : new AppSection(p.Apps.BlockedProcesses ?? Array.Empty<string>()),
+            Reporting = p.Reporting ?? ReportingSection.Default,
         };
         Validate(p);
         return p;
@@ -84,7 +85,8 @@ public static class PolicyLoader
         if (p.Filtering is not null)
         {
             foreach (var d in p.Filtering.AiDomains.Concat(p.Filtering.BlockedDomains))
-                if (DomainName.Normalize(d) is null) errors.Add($"'{d}' is not a valid domain name.");
+                if (DomainName.Normalize(d) is null && DomainName.NormalizeSuffix(d) is null)
+                    errors.Add($"'{d}' is not a valid domain name or suffix rule (e.g. \"chatgpt.com\" or \"*.ai\").");
         }
 
         if (p.Access is not null && !HotkeyGesture.TryParse(p.Access.Hotkey, out _, out var hotkeyError))
@@ -97,6 +99,14 @@ public static class PolicyLoader
                 if (entry.IndexOfAny(new[] { '\\', '/', ':' }) >= 0)
                     errors.Add($"blocked program '{entry}' must be a process name only, not a path.");
             }
+        }
+
+        if (p.Reporting is { Enabled: true } r)
+        {
+            if (string.IsNullOrWhiteSpace(r.Url) ||
+                !Uri.TryCreate(r.Url, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+                errors.Add($"reporting url '{r.Url}' must be an absolute http(s) URL when reporting is enabled.");
         }
 
         return errors;

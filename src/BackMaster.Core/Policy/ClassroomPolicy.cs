@@ -12,7 +12,8 @@ public sealed record ClassroomPolicy(
     ScheduleSection Schedule,
     FilteringSection Filtering,
     AccessSection Access,
-    AppSection Apps)
+    AppSection Apps,
+    ReportingSection? Reporting = null)
 {
     public const int CurrentSchemaVersion = 1;
 
@@ -24,7 +25,23 @@ public sealed record ClassroomPolicy(
             ClassSchedule.DefaultWindows.Select(PeriodSpec.From).ToList()),
         FilteringSection.Default,
         AccessSection.Default,
-        AppSection.Default);
+        AppSection.Default,
+        ReportingSection.Default);
+}
+
+/// <summary>
+/// Check-in. When enabled the service POSTs this PC's name and enforcement status to
+/// <paramref name="Url"/> every <paramref name="IntervalSeconds"/>, so a PC where BackMaster
+/// has been stopped or removed stops reporting and shows as missing on the teacher's list.
+/// Only the machine name and status are sent, never anything about who is signed in.
+/// </summary>
+/// <param name="Url">Where to POST, e.g. "http://192.168.1.10:8080/checkin". Empty = off.</param>
+/// <param name="IntervalSeconds">Seconds between check-ins; clamped to 15..3600.</param>
+public sealed record ReportingSection(bool Enabled, string Url, int IntervalSeconds)
+{
+    public static ReportingSection Default { get; } = new(false, "", 60);
+
+    public int EffectiveInterval => Math.Clamp(IntervalSeconds, 15, 3600);
 }
 
 public sealed record ScheduleSection(EnforcementMode Mode, string TimeZone, IReadOnlyList<PeriodSpec> Periods);
@@ -42,6 +59,7 @@ public sealed record FilteringSection(IReadOnlyList<string> AiDomains, IReadOnly
     public static FilteringSection Default { get; } = new(
         new[]
         {
+            "*.ai",
             "chatgpt.com", "chat.openai.com", "openai.com", "oaistatic.com", "oaiusercontent.com",
             "gemini.google.com", "bard.google.com", "aistudio.google.com",
             "claude.ai", "anthropic.com",

@@ -17,7 +17,7 @@ public sealed class PipeWorker : BackgroundService
     private readonly ILogger<PipeWorker> _log;
 
     public PipeWorker(ServiceOptions options, EnforcementState state, AttemptThrottle throttle, AttemptFeed attempts,
-                      PhraseMarker marker, ILogger<PipeWorker> log)
+                      PhraseMarker marker, PolicyGuard guard, ILogger<PipeWorker> log)
     {
         _options = options;
         _log = log;
@@ -26,8 +26,14 @@ public sealed class PipeWorker : BackgroundService
             phraseWasSet: () => marker.IsSet,
             save: (policy, verifier) =>
             {
-                PolicyStore.Apply(options.Paths, new PolicyChange(policy, verifier), options.Harden);
+                guard.Save(new PolicyChange(policy, verifier));
                 if (verifier is not null) marker.Set();
+            },
+            allowUninstall: () =>
+            {
+                marker.AllowUninstall(DateTimeOffset.UtcNow);
+                _log.LogWarning("Uninstall authorised with the phrase; allowed for the next {Minutes} minutes.",
+                    (int)PhraseMarker.UninstallWindow.TotalMinutes);
             });
     }
 

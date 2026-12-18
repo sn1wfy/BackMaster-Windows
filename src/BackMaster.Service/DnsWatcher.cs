@@ -92,8 +92,16 @@ public sealed class DnsWatcher : BackgroundService
         try
         {
             var matcher = _state.ActiveBlocks;
-            if (matcher.Count == 0) return;
-            if (record.Properties.Count == 0 || matcher.Match(record.Properties[0].Value as string) is not { } site) return;
+            if (matcher.Count == 0 && !matcher.HasSuffixRules) return;
+            string? queryName = record.Properties.Count > 0 ? record.Properties[0].Value as string : null;
+
+            // A suffix rule ("*.ai") cannot go in the wildcard-less hosts file, so each host it
+            // covers is sinkholed the first time it is looked up. The next tick writes it to the
+            // hosts file; the lookup that revealed it may still get through once.
+            if (matcher.LearnableHost(queryName) is { } learn && _state.Learn(learn))
+                _log.LogInformation("Learned {Host} from a suffix rule; it will be blocked from now on.", learn);
+
+            if (matcher.Match(queryName) is not { } site) return;
 
             string process = ProcessName(record.ProcessId);
             if (_loggedProcesses < 20)
